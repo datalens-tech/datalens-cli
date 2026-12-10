@@ -266,9 +266,11 @@ The CLI generates a UUID as the idempotency key unless you provide `--idempotenc
 
 `make build-all` builds macOS (arm64, amd64), Linux (amd64, 386), and Windows (amd64, 386). To build one target, run e.g. `make build TARGET=darwin/amd64`. Binaries go to `bin/<os>-<arch>/`.
 
-The release maintainer chooses the CLI version and pushes its tag. Moving to a new DataLens API major always requires a new CLI major, including during `0.x`. The two version numbers are independent. For example, if CLI `1.4.2` uses API v3, the first release targeting API v4 is CLI `2.0.0` or a beta of that version.
+To prepare a stable release, open **Actions → Draft release → Run workflow**, select `main`, and leave the version blank. The workflow reads squash commits since the latest published stable release and takes the largest applicable bump. A `fix` or `perf` bumps the patch, a `feat` bumps the minor, and a breaking change bumps the major (the minor during `0.x`). If no commit calls for a release, the workflow finishes without creating a draft.
 
-To prepare a release, open **Actions → Draft release → Run workflow**, keep `main` selected, and enter the version without the `v`, such as `0.1.0` or `0.1.0-beta.1`. The workflow builds the CLI from the current `main` commit and prepares a draft GitHub Release for that commit. Publishing the draft creates the tag, so a repository admin must publish it. Pushing a tag such as `v0.1.0` yourself prepares the same draft for the tagged commit. Beta versions mark the draft as a prerelease. Review the attached archives, installers, and `SHA256SUMS` before publishing the draft.
+Enter an explicit version without the `v` for a beta such as `0.2.0-beta.1` or to override the calculated version. Moving to a new DataLens API major always requires a new CLI major, including during `0.x`. Use the override when that policy requires a larger bump.
+
+The workflow builds the CLI from the current `main` commit and prepares a draft GitHub Release for that commit. Publishing the draft creates the tag, so a repository admin must publish it. Pushing a tag such as `v0.1.0` yourself prepares the same draft for the tagged commit. Beta versions mark the draft as a prerelease. Review the attached archives, installers, and `SHA256SUMS` before publishing the draft.
 
 To package and verify the same files locally, run the following with Python 3 installed. The files go to `dist/0.1.0/`.
 

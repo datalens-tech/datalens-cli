@@ -46,8 +46,9 @@ jobs:
             if [[ -n $VERSION ]]; then
               tag="v$VERSION"
             else
-              previous=$(gh api 'repos/{owner}/{repo}/releases/latest' --jq .tag_name)
-              tag=$(python3 scripts/next_version.py "$previous")
+              releases=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' | jq -sc 'add // []')
+              result=$(python3 scripts/next_version.py <<< "$releases")
+              read -r previous tag <<< "$result"
               if [[ -z $tag ]]; then
                 echo "No releasable commits since $previous. No draft needed." >> "$GITHUB_STEP_SUMMARY"
                 exit 0
@@ -65,8 +66,9 @@ jobs:
   release:
     needs: version
     if: needs.version.outputs.tag != ''
+    # Stable releases share one group so that the pending-draft check below cannot race.
     concurrency:
-      group: release-${{ needs.version.outputs.tag }}
+      group: release-${{ contains(needs.version.outputs.tag, '-beta.') && needs.version.outputs.tag || 'stable' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -81,6 +83,15 @@ jobs:
             if gh api "repos/{owner}/{repo}/git/ref/tags/$TAG" --silent 2>/dev/null; then
               echo "Tag $TAG already exists. To complete its draft, rerun the workflow run for that tag." >&2
               exit 1
+            fi
+            if [[ $TAG != *-beta.* ]]; then
+              pending=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' |
+                jq -rs 'add // [] | map(select(.draft and (.prerelease | not) and
+                  (.tag_name != env.TAG or .target_commitish != env.GITHUB_SHA)) | .tag_name) | join(", ")')
+              if [[ -n $pending ]]; then
+                echo "Stable draft $pending is pending. Publish or delete it, then run the workflow again." >&2
+                exit 1
+              fi
             fi
           fi
           # Publishing a draft created by the button creates its tag and triggers this workflow again.
@@ -133,7 +144,7 @@ jobs:
           fi
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]] &&
             ! jq -e '.target_commitish == env.GITHUB_SHA' <<< "$release" >/dev/null; then
-            echo "The existing draft targets another commit. Delete it to release the current main." >&2
+            echo "Draft $TAG targets another commit. Publish or delete it, then run the workflow again." >&2
             exit 1
           fi
 

@@ -364,6 +364,16 @@ func (instances *jobInstanceList) UnmarshalJSONFrom(decoder *jsontext.Decoder) e
 	return nil
 }
 
+func (client LakehouseClient) CancelJobInstance(ctx context.Context, id string, graceful bool) error {
+	const action = "cancelLakehouseJobInstance"
+	request := struct {
+		JobInstanceID string `json:"jobInstanceId"`
+		Graceful      bool   `json:"graceful,omitempty"`
+	}{JobInstanceID: id, Graceful: graceful}
+	var result struct{}
+	return client.request(ctx, action, request, &result)
+}
+
 const getJobInstanceAction = "getLakehouseJobInstance"
 
 func (client LakehouseClient) GetJobInstance(ctx context.Context, id string) (json.RawMessage, error) {

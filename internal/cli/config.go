@@ -52,6 +52,9 @@ func (a *app) createProfileCommand() *cobra.Command {
 					return err
 				}
 			}
+			if cmd.Flags().Changed("auth-type") && profile.AuthType == "" {
+				return usageError("--auth-type requires a value")
+			}
 			if cmd.Flags().Changed("service-account-id") || cmd.Flags().Changed("key-id") || cmd.Flags().Changed("private-key-file") {
 				profile.ServiceAccount = &account
 			}
@@ -69,7 +72,9 @@ func (a *app) createProfileCommand() *cobra.Command {
 	flags.StringVar(&profile.Installation, "installation-type", "", "Installation type: cloud, yateam, on-premises, or stackland")
 	flags.StringVar(&profile.Endpoint, "endpoint", "", "DataLens UI endpoint")
 	flags.StringVar(&profile.APIEndpoint, "api-endpoint", "", "Override the API endpoint derived from the UI endpoint")
+	flags.StringVar(&profile.OAuthEndpoint, "oauth-endpoint", "", "Cloud OAuth base URL (default https://auth.yandex.cloud)")
 	flags.StringVar(&profile.OrganizationID, "organization", "", "Organization ID for Cloud or Stackland")
+	flags.StringVar(&profile.AuthType, "auth-type", "", "Authentication: browser (Cloud default), manual, token-command or service-account (on-premises)")
 	flags.StringVar(&tokenCommand, "token-cmd", "", "Run a program directly to obtain the token (quote arguments containing spaces)")
 	flags.StringVar(&account.ID, "service-account-id", "", "On-premises service account ID")
 	flags.StringVar(&account.KeyID, "key-id", "", "ID of the service account signing key")
@@ -126,6 +131,8 @@ type profileSummary struct {
 	APIEndpoint     string            `json:"apiEndpoint,omitempty"`
 	OrganizationID  string            `json:"organizationId,omitempty"`
 	HasTokenCommand bool              `json:"hasTokenCommand,omitempty"`
+	OAuthEndpoint   string            `json:"oauthEndpoint,omitempty"`
+	AuthType        string            `json:"authType,omitempty"`
 	ServiceAccount  map[string]string `json:"serviceAccount,omitempty"`
 	Problem         string            `json:"problem,omitempty"`
 }
@@ -165,6 +172,8 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				if problem == "" {
 					summary.Installation, summary.Endpoint, summary.APIEndpoint = profile.Installation, profile.Endpoint, profile.RPCBaseURL()
 					summary.OrganizationID = profile.OrganizationID
+					summary.AuthType = profile.AuthType
+					summary.OAuthEndpoint = profile.OAuthEndpoint
 					summary.HasTokenCommand = len(profile.TokenCommand) > 0
 					if sa := profile.ServiceAccount; sa != nil {
 						summary.ServiceAccount = map[string]string{"id": sa.ID, "keyId": sa.KeyID}
@@ -178,7 +187,7 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				if problem != "" {
 					fmt.Fprintf(&text, "%s %s\tinvalid: %s\n", marker, displayProfileName(name), problem)
 				} else {
-					fmt.Fprintf(&text, "%s %s\t%s\t%s\n", marker, name, profile.Installation, profile.Endpoint)
+					fmt.Fprintf(&text, "%s %s\t%s\t%s\t%s\n", marker, name, profile.Installation, profile.Endpoint, profile.AuthType)
 				}
 			}
 			return a.writer.Result(struct {

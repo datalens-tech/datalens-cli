@@ -7,7 +7,7 @@ import (
 )
 
 type Session struct {
-	Client api.LakehouseClient
+	Client api.Client
 	Output *output.Writer
 }
 

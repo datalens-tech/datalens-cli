@@ -17,7 +17,6 @@ import (
 	"github.com/datalens-tech/datalens-cli/internal/cli/confirmation"
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
-	"github.com/datalens-tech/datalens-cli/internal/schemacache"
 	"github.com/datalens-tech/datalens-cli/internal/updatenotice"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -34,19 +33,20 @@ type Options struct {
 	NotifyUpdate        func(current string, out io.Writer)
 	Build               buildinfo.Info
 	Transport           http.RoundTripper
+	OpenBrowser         func(context.Context, string) error
 }
 
 type app struct {
-	options               Options
-	profile               string
-	authToken             string
-	format                string
-	timeout               time.Duration
-	nonInteractive        bool
-	debug                 bool
-	writer                output.Writer
-	prompter              confirmation.Prompter
-	withSchemaRefreshTime func(*cobra.Command, func(context.Context) error) error
+	options        Options
+	profile        string
+	authToken      string
+	format         string
+	timeout        time.Duration
+	nonInteractive bool
+	debug          bool
+	writer         output.Writer
+	prompter       confirmation.Prompter
+	withExtraTime  func(*cobra.Command, time.Duration, func(context.Context) error) error
 }
 
 func Execute(ctx context.Context, args []string, options Options) int {
@@ -105,7 +105,9 @@ func Execute(ctx context.Context, args []string, options Options) int {
 			cancelCommand()
 		}
 	}()
-	a.withSchemaRefreshTime = func(cmd *cobra.Command, refresh func(context.Context) error) error {
+	// Schema downloads and interactive sign-in get a separate allowance
+	// unless the caller explicitly set a timeout for the whole command.
+	a.withExtraTime = func(cmd *cobra.Command, allowance time.Duration, work func(context.Context) error) error {
 		if err := context.Cause(commandContext); err != nil {
 			return err
 		}
@@ -113,11 +115,11 @@ func Execute(ctx context.Context, args []string, options Options) int {
 		if hasTimeout {
 			parent = commandContext
 		}
-		statusCtx, stop := context.WithTimeout(parent, schemacache.UpdateTimeout+time.Second)
+		statusCtx, stop := context.WithTimeout(parent, allowance)
 		defer stop()
 		stderr.ctx = statusCtx
 		started := time.Now()
-		err := refresh(parent)
+		err := work(parent)
 		if !hasTimeout {
 			deadline, _ := commandContext.Deadline()
 			cancelCommand()
@@ -217,9 +219,13 @@ func (a *app) shouldNotifyUpdate() bool {
 	if options.NotifyUpdate == nil || !options.OutputsAreTerminals || a.nonInteractive || a.format != "text" {
 		return false
 	}
-	ci := options.LookupEnv("CI")
-	return (ci == "" || ci == "0" || strings.EqualFold(ci, "false")) &&
+	return !a.inCI() &&
 		options.LookupEnv("DATALENS_NO_UPDATE_CHECK") != "1" && updatenotice.ValidVersion(options.Build.Version)
+}
+
+func (a *app) inCI() bool {
+	ci := a.options.LookupEnv("CI")
+	return ci != "" && ci != "0" && !strings.EqualFold(ci, "false")
 }
 
 func (a *app) root() *cobra.Command {
@@ -232,8 +238,8 @@ func (a *app) root() *cobra.Command {
 		RunE:              showHelp,
 	}
 	flags := root.PersistentFlags()
-	flags.StringVar(&a.profile, "profile", "", "Select a profile for RPC, schemas, tenant settings, or profiles list")
-	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request")
+	flags.StringVar(&a.profile, "profile", "", "Select a profile for authentication, RPC, schemas, tenant settings, Lakehouse, or profiles list")
+	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request (manual profiles only)")
 	flags.StringVar(&a.format, "format", "text", "Output format: text or json")
 	flags.DurationVar(&a.timeout, "timeout", 30*time.Second, "Command timeout (interactive prompts wait unless explicitly set)")
 	flags.BoolVar(&a.nonInteractive, "non-interactive", false, "Disable interactive prompts")
@@ -241,7 +247,7 @@ func (a *app) root() *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, _ error) error {
 		return usageError("invalid flag or value; see " + cmd.CommandPath() + " --help")
 	})
-	root.AddCommand(a.setupCommand(), a.versionCommand(), a.profilesCommand(), a.rpcCommand(), a.schemaCommand(), a.tenantCommand(), a.lakehouseCommand(), a.cowCommand())
+	root.AddCommand(a.setupCommand(), a.authCommand(), a.versionCommand(), a.profilesCommand(), a.rpcCommand(), a.schemaCommand(), a.tenantCommand(), a.lakehouseCommand(), a.cowCommand())
 	root.InitDefaultHelpCmd()
 	help, _, _ := root.Find([]string{"help"})
 	help.Args = func(cmd *cobra.Command, args []string) error {

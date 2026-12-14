@@ -24,11 +24,11 @@ func TestResolveToken(t *testing.T) {
 	}
 	env := map[string]string{"DATALENS_TOKEN": "from-env", "DATALENS_TOKEN_PATH": path}
 	lookup := func(name string) string { return env[name] }
-	profile := config.Profile{Installation: "yateam"}
+	profile := config.Profile{Installation: "yateam", AuthType: config.AuthManual}
 	explicit := "from-flag"
 	check := func(flag *string, want string) {
 		t.Helper()
-		got, err := ResolveToken(t.Context(), nil, flag, profile, lookup, nil)
+		got, err := ClientOptions{ExplicitToken: flag, Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 		if err != nil || got != want {
 			t.Fatalf("got %q, %v; want %q", got, err, want)
 		}
@@ -37,10 +37,10 @@ func TestResolveToken(t *testing.T) {
 	check(&explicit, "from-flag")
 	check(nil, "from-oauth")
 	explicit = ""
-	_, err := ResolveToken(t.Context(), nil, &explicit, profile, lookup, nil)
+	_, err := ClientOptions{ExplicitToken: &explicit, Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
 	env["DATALENS_OAUTH_TOKEN"] = "invalid token"
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
+	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
 	delete(env, "DATALENS_OAUTH_TOKEN")
 	check(nil, "from-env")
@@ -49,20 +49,20 @@ func TestResolveToken(t *testing.T) {
 	if err := os.WriteFile(path, []byte("first\nsecond\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
+	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
 	env["DATALENS_TOKEN_PATH"] = filepath.Dir(path)
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
+	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 	requireCode(t, err, "AUTH_TOKEN_FILE_INVALID", 2)
 	delete(env, "DATALENS_TOKEN_PATH")
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
+	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
 	requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
 	if !strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
 		t.Fatal("missing YaTeam token hint")
 	}
 	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
 	for _, installation := range []string{"cloud", "on-premises", "stackland"} {
-		_, err := ResolveToken(t.Context(), nil, nil, config.Profile{Installation: installation}, lookup, nil)
+		_, err := ClientOptions{Profile: config.Profile{Installation: installation, AuthType: config.AuthManual}, LookupEnv: lookup}.resolveToken(t.Context())
 		requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
 		if strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
 			t.Errorf("unexpected YaTeam token hint for %s", installation)
@@ -102,10 +102,10 @@ func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 			if test.org != "" {
 				missingOrg := p
 				missingOrg.OrganizationID = ""
-				_, err := Call(t.Context(), srv.Client().Transport, missingOrg, "getDetails", json.RawMessage(args), new("fake-token"), nil, nil)
+				_, err := Client{Transport: srv.Client().Transport, Profile: missingOrg, token: "fake-token"}.Call(t.Context(), "getDetails", json.RawMessage(args))
 				requireCode(t, err, "ORGANIZATION_REQUIRED", 2)
 			}
-			res, err := Call(t.Context(), srv.Client().Transport, p, "getDetails", json.RawMessage(args), new("fake-token"), nil, nil)
+			res, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(t.Context(), "getDetails", json.RawMessage(args))
 			if err != nil || string(res) != "[9007199254740993]" {
 				t.Fatalf("got %s, %v", res, err)
 			}
@@ -145,7 +145,7 @@ func TestRPCErrorHandling(t *testing.T) {
 			io.WriteString(w, tc.body)
 		}))
 		p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-		_, err := Call(t.Context(), srv.Client().Transport, p, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+		_, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(t.Context(), "test", json.RawMessage("{}"))
 		srv.Close()
 		requireCode(t, err, tc.code, tc.exit)
 		if strings.Contains(err.Error(), "server-only-detail") {
@@ -168,7 +168,7 @@ func TestRPCCancelDuringResponse(t *testing.T) {
 	p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Call(ctx, srv.Client().Transport, p, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+		_, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(ctx, "test", json.RawMessage("{}"))
 		done <- err
 	}()
 	select {
@@ -196,8 +196,8 @@ func TestRPCCancelAtResponseEOF(t *testing.T) {
 	transport := exchangeTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 	})
-	profile := config.Profile{Installation: "yateam"}
-	result, err := Call(ctx, transport, profile, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+	profile := config.Profile{Installation: "yateam", AuthType: config.AuthManual}
+	result, err := Client{Transport: transport, Profile: profile, token: "fake-token"}.Call(ctx, "test", json.RawMessage("{}"))
 	if result != nil || !errors.Is(err, cause) {
 		t.Fatalf("got %s, %v; want cancellation cause %v", result, err, cause)
 	}

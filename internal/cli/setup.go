@@ -24,7 +24,7 @@ func (a *app) setupCommand() *cobra.Command {
 			if cmd.Flags().Changed("profile") || cmd.Flags().Changed("auth-token") {
 				return usageError("Setup creates a new profile and asks how to obtain a token. Omit --profile and --auth-token.")
 			}
-			return a.runSetup(cmd.Context())
+			return a.runSetup(cmd.Context(), cmd.Flags().Changed("timeout"))
 		},
 	}
 }
@@ -77,33 +77,40 @@ func (p setupPrompt) choice(title string, items ...string) (int, error) {
 	}
 }
 
-func (p setupPrompt) auth(profile *config.Profile) (description, hint string, err error) {
-	name := "DATALENS_TOKEN"
+func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, err error) {
+	tokenVars := "DATALENS_TOKEN or DATALENS_TOKEN_PATH"
 	if profile.Installation == "yateam" {
-		name = "DATALENS_OAUTH_TOKEN"
+		tokenVars = "DATALENS_OAUTH_TOKEN, " + tokenVars
 	}
-	environment := "Environment (" + name + " or DATALENS_TOKEN_PATH)"
-	options := []string{environment, "Custom token command"}
-	if profile.Installation == "cloud" {
-		options = append([]string{"Yandex Cloud CLI (yc iam create-token)"}, options...)
-	} else if profile.Installation == "on-premises" {
-		options = append(options, "Service account (RSA private key file)")
+	manual := "Provide a token manually (--auth-token, " + tokenVars + ")"
+	const (
+		browser    = "Sign in through a browser"
+		yc         = "Yandex Cloud CLI (yc iam create-token)"
+		custom     = "Custom token command"
+		accountKey = "Service account (RSA private key file)"
+	)
+	options := []string{manual, custom}
+	switch profile.Installation {
+	case "cloud":
+		options = []string{browser, yc, custom, manual}
+	case "on-premises":
+		options = append(options, accountKey)
 	}
-	n, err := p.choice("How should the CLI obtain a token?", options...)
+	n, err := p.choice("How would you like to authenticate?", options...)
 	if err != nil {
 		return "", "", err
 	}
-	if profile.Installation == "cloud" {
-		if n == 0 {
-			profile.TokenCommand = []string{"yc", "iam", "create-token"}
-			return "Token command: yc iam create-token", "", nil
-		}
-		n--
-	}
-	if n == 0 {
-		return environment, "Set " + name + " to your token or DATALENS_TOKEN_PATH to its file before making an API request.\n", nil
-	}
-	if n == 2 {
+	switch options[n] {
+	case browser:
+		profile.AuthType = config.AuthBrowser
+		return browser, "", nil
+	case yc:
+		profile.TokenCommand = []string{"yc", "iam", "create-token"}
+		return "Token command: yc iam create-token", "", nil
+	case manual:
+		profile.AuthType = config.AuthManual
+		return manual, "Pass --auth-token or set " + tokenVars + " before making an API request.\n", nil
+	case accountKey:
 		account := &config.ServiceAccount{}
 		for _, field := range []struct {
 			prompt string
@@ -141,7 +148,7 @@ func (p setupPrompt) auth(profile *config.Profile) (description, hint string, er
 	}
 }
 
-func (a *app) runSetup(ctx context.Context) error {
+func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 	store, err := a.store()
 	if err != nil {
 		return err
@@ -234,7 +241,20 @@ func (a *app) runSetup(ctx context.Context) error {
 		if selected := a.options.LookupEnv("DATALENS_PROFILE"); selected != "" && selected != name {
 			hint += "DATALENS_PROFILE overrides the active profile. Unset it to use this profile by default.\n"
 		}
-		return a.profileCreated(ctx, profileContext{Profile: profile, name: name, dir: store.Dir}, fmt.Sprintf("Created and activated profile %s.\n%s", name, hint))
+		saved := profileContext{Profile: profile, name: name, dir: store.Dir}
+		if err := a.profileCreated(ctx, saved, fmt.Sprintf("Created and activated profile %s.\n%s", name, hint)); err != nil || profile.AuthType != config.AuthBrowser {
+			return err
+		}
+		if !hasTimeout {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, loginTimeout)
+			defer cancel()
+		}
+		if err := a.login(ctx, saved); err != nil {
+			fmt.Fprintf(p.out, "To retry sign-in, run 'datalens auth login --profile=%s'.\n", name)
+			return err
+		}
+		return nil
 	}
 }
 
@@ -242,6 +262,9 @@ func (p setupPrompt) confirmProfile(name string, profile config.Profile, authent
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "\nProfile name: %s\nInstallation type: %s\nUI endpoint: %s\nAPI endpoint: %s\n",
 		name, profile.Installation, profile.Endpoint, profile.RPCBaseURL())
+	if profile.AuthType == config.AuthBrowser {
+		fmt.Fprintf(&summary, "OAuth endpoint: %s\n", profile.OAuthEndpoint)
+	}
 	if profile.RequiresOrganization() {
 		org := profile.OrganizationID
 		if org == "" {

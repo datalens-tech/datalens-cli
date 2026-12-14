@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"github.com/datalens-tech/datalens-cli/internal/api"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse/jobs"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse/jobs/jobinstance"
@@ -22,21 +21,7 @@ func (a *app) lakehouseSession(cmd *cobra.Command) (lakehouse.Session, error) {
 	if err != nil {
 		return lakehouse.Session{}, err
 	}
-	client := api.LakehouseClient{
-		Profile:   profile.Profile,
-		LookupEnv: a.options.LookupEnv,
-		Transport: a.options.Transport,
-	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		client.Profile.OrganizationID = client.LookupEnv("DATALENS_ORG_ID")
-	}
-	if cmd.Flags().Changed("auth-token") {
-		client.ExplicitToken = &a.authToken
-	}
-	if a.format == "text" {
-		client.HelperStderr = cmd.ErrOrStderr()
-	}
-	client, err = client.WithResolvedToken(cmd.Context())
+	client, err := a.apiClient(cmd, profile)
 	if err != nil {
 		return lakehouse.Session{}, err
 	}

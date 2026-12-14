@@ -266,7 +266,7 @@ func (a *app) refreshRPCSchema(ctx context.Context, stderr io.Writer, p profileC
 
 func (a *app) call(cmd *cobra.Command, profile profileContext, action string, args json.RawMessage, validate bool) error {
 	if schemacache.NeedsUpdate(profile.dir, profile.Profile) {
-		if err := a.withSchemaRefreshTime(cmd, func(ctx context.Context) error {
+		if err := a.withExtraTime(cmd, schemacache.UpdateTimeout+time.Second, func(ctx context.Context) error {
 			return a.refreshRPCSchema(ctx, cmd.ErrOrStderr(), profile)
 		}); err != nil {
 			return err
@@ -281,20 +281,38 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 			return err
 		}
 	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		profile.OrganizationID = a.options.LookupEnv("DATALENS_ORG_ID")
+	client, err := a.apiClient(cmd, profile)
+	if err != nil {
+		return err
 	}
-	var explicitToken *string
-	if cmd.Flags().Changed("auth-token") {
-		explicitToken = &a.authToken
-	}
-	var helperStderr io.Writer
-	if a.format == "text" {
-		helperStderr = cmd.ErrOrStderr()
-	}
-	result, err := api.Call(cmd.Context(), a.options.Transport, profile.Profile, action, args, explicitToken, a.options.LookupEnv, helperStderr)
+	result, err := client.Call(cmd.Context(), action, args)
 	if err != nil {
 		return err
 	}
 	return a.writer.APIResult(result)
+}
+
+func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client, error) {
+	client := api.ClientOptions{
+		Profile:   profile.Profile,
+		LookupEnv: a.options.LookupEnv,
+		Transport: a.options.Transport,
+	}
+	if profile.RequiresOrganization() && profile.OrganizationID == "" {
+		client.Profile.OrganizationID = client.LookupEnv("DATALENS_ORG_ID")
+	}
+	if cmd.Flags().Changed("auth-token") {
+		client.ExplicitToken = &a.authToken
+	}
+	if a.format == "text" {
+		client.HelperStderr = cmd.ErrOrStderr()
+	}
+	if profile.AuthType == config.AuthBrowser {
+		cloud := a.cloudClient(profile)
+		client.CloudToken = func(ctx context.Context) (string, error) {
+			token, err := a.sessionToken(ctx, cmd, profile, cloud)
+			return token.Value, err
+		}
+	}
+	return api.NewClient(cmd.Context(), client)
 }

@@ -15,32 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
-
-type LakehouseClient struct {
-	Profile       config.Profile
-	ExplicitToken *string
-	LookupEnv     func(string) string
-	HelperStderr  io.Writer
-	Transport     http.RoundTripper
-}
-
-// WithResolvedToken returns a client that reuses the selected token for the current command.
-func (client LakehouseClient) WithResolvedToken(ctx context.Context) (LakehouseClient, error) {
-	profile, err := normalizeRPCProfile(client.Profile)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	token, err := ResolveToken(ctx, client.Transport, client.ExplicitToken, profile, client.LookupEnv, client.HelperStderr)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	client.Profile = profile
-	client.ExplicitToken = &token
-	return client, nil
-}
 
 type FileDeclaration struct {
 	Path string `json:"path"`
@@ -150,11 +126,7 @@ type OperationError struct {
 	Message string `json:"message"`
 }
 
-func (failure OperationError) DisplayMessage(credential string) string {
-	return safeErrorMessage(failure.Message, credential)
-}
-
-func (client LakehouseClient) ParseJobConfig(ctx context.Context, yamlConfig string) (JobFileDeclarations, error) {
+func (client Client) ParseJobConfig(ctx context.Context, yamlConfig string) (JobFileDeclarations, error) {
 	request := struct {
 		YAMLConfig string `json:"yamlConfig"`
 	}{YAMLConfig: yamlConfig}
@@ -163,7 +135,7 @@ func (client LakehouseClient) ParseJobConfig(ctx context.Context, yamlConfig str
 	return result, err
 }
 
-func (client LakehouseClient) CreateJob(
+func (client Client) CreateJob(
 	ctx context.Context,
 	request CreateJobRequest,
 ) (JobOperation, error) {
@@ -171,10 +143,10 @@ func (client LakehouseClient) CreateJob(
 	if err != nil {
 		return JobOperation{}, err
 	}
-	return decodeJobOperation(raw, "createLakehouseJob")
+	return client.decodeJobOperation(raw, "createLakehouseJob")
 }
 
-func (client LakehouseClient) callCreateJob(
+func (client Client) callCreateJob(
 	ctx context.Context,
 	request CreateJobRequest,
 ) (json.RawMessage, error) {
@@ -184,10 +156,7 @@ func (client LakehouseClient) callCreateJob(
 	}
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	rpcRequest, token, err := newRPCRequest(
-		requestCtx, client.Transport, client.Profile, "createLakehouseJob", payload,
-		client.ExplicitToken, client.LookupEnv, client.HelperStderr,
-	)
+	rpcRequest, err := client.newRPCRequest(requestCtx, "createLakehouseJob", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -197,9 +166,9 @@ func (client LakehouseClient) callCreateJob(
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusBadRequest {
-		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, token)
+		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, client.token)
 	}
-	return readRPCResponse(ctx, response, cancelRequest, token)
+	return readRPCResponse(ctx, response, cancelRequest, client.token)
 }
 
 func readCreateJobBadRequest(
@@ -298,7 +267,7 @@ type ListJobsResponse struct {
 	NextPageToken string            `json:"nextPageToken"`
 }
 
-func (client LakehouseClient) GetJob(ctx context.Context, id string) (json.RawMessage, error) {
+func (client Client) GetJob(ctx context.Context, id string) (json.RawMessage, error) {
 	request := struct {
 		JobID string `json:"jobId"`
 	}{JobID: id}
@@ -307,7 +276,7 @@ func (client LakehouseClient) GetJob(ctx context.Context, id string) (json.RawMe
 	return result, err
 }
 
-func (client LakehouseClient) ListJobs(ctx context.Context, request ListJobsRequest) (ListJobsResponse, error) {
+func (client Client) ListJobs(ctx context.Context, request ListJobsRequest) (ListJobsResponse, error) {
 	var result ListJobsResponse
 	if err := client.request(ctx, "listLakehouseJobs", request, &result); err != nil {
 		return ListJobsResponse{}, err
@@ -364,7 +333,7 @@ func (instances *jobInstanceList) UnmarshalJSONFrom(decoder *jsontext.Decoder) e
 	return nil
 }
 
-func (client LakehouseClient) CancelJobInstance(ctx context.Context, id string, graceful bool) error {
+func (client Client) CancelJobInstance(ctx context.Context, id string, graceful bool) error {
 	const action = "cancelLakehouseJobInstance"
 	request := struct {
 		JobInstanceID string `json:"jobInstanceId"`
@@ -376,7 +345,7 @@ func (client LakehouseClient) CancelJobInstance(ctx context.Context, id string, 
 
 const getJobInstanceAction = "getLakehouseJobInstance"
 
-func (client LakehouseClient) GetJobInstance(ctx context.Context, id string) (json.RawMessage, error) {
+func (client Client) GetJobInstance(ctx context.Context, id string) (json.RawMessage, error) {
 	request := struct {
 		JobInstanceID string `json:"jobInstanceId"`
 	}{JobInstanceID: id}
@@ -391,7 +360,7 @@ func (client LakehouseClient) GetJobInstance(ctx context.Context, id string) (js
 	return result, nil
 }
 
-func (client LakehouseClient) ListJobInstances(ctx context.Context, request ListJobInstancesRequest) (ListJobInstancesResponse, error) {
+func (client Client) ListJobInstances(ctx context.Context, request ListJobInstancesRequest) (ListJobInstancesResponse, error) {
 	const action = "listLakehouseJobInstances"
 	var result ListJobInstancesResponse
 	if err := client.request(ctx, action, request, &result); err != nil {
@@ -425,7 +394,7 @@ func IsBlankLakehouseID(id string) bool {
 	}) == ""
 }
 
-func (client LakehouseClient) ExecuteJob(ctx context.Context, request ExecuteJobRequest) (JobOperation, error) {
+func (client Client) ExecuteJob(ctx context.Context, request ExecuteJobRequest) (JobOperation, error) {
 	return client.requestOperation(ctx, "executeLakehouseJob", request)
 }
 
@@ -477,7 +446,7 @@ type JobDownload struct {
 }
 
 // GetJobDownload returns the saved YAML and file links for a Job.
-func (client LakehouseClient) GetJobDownload(ctx context.Context, jobID string) (JobDownload, error) {
+func (client Client) GetJobDownload(ctx context.Context, jobID string) (JobDownload, error) {
 	const getAction = "getLakehouseJob"
 	raw, err := client.GetJob(ctx, jobID)
 	if err != nil {
@@ -504,7 +473,7 @@ func (client LakehouseClient) GetJobDownload(ctx context.Context, jobID string) 
 }
 
 // GetJobInstanceFileDownloadLinks returns links for saved outputs and any requested logs or diagnostics.
-func (client LakehouseClient) GetJobInstanceFileDownloadLinks(
+func (client Client) GetJobInstanceFileDownloadLinks(
 	ctx context.Context,
 	id string,
 	withLogs bool,
@@ -539,7 +508,7 @@ type fileDownloadRequest struct {
 	Files         []JobFile `json:"files"`
 }
 
-func (client LakehouseClient) getFileDownloadLinks(
+func (client Client) getFileDownloadLinks(
 	ctx context.Context,
 	getAction string,
 	downloadAction string,
@@ -577,7 +546,7 @@ func (client LakehouseClient) getFileDownloadLinks(
 	return links, nil
 }
 
-func (client LakehouseClient) requestFileDownloadURLs(
+func (client Client) requestFileDownloadURLs(
 	ctx context.Context,
 	action string,
 	request fileDownloadRequest,
@@ -621,28 +590,28 @@ func redactDownloadError(err error) error {
 	return err
 }
 
-func (client LakehouseClient) DeleteJob(ctx context.Context, jobID string) (JobOperation, error) {
+func (client Client) DeleteJob(ctx context.Context, jobID string) (JobOperation, error) {
 	request := struct {
 		JobID string `json:"jobId"`
 	}{JobID: jobID}
 	return client.requestOperation(ctx, "deleteLakehouseJob", request)
 }
 
-func (client LakehouseClient) DeleteJobInstance(ctx context.Context, id string) (JobOperation, error) {
+func (client Client) DeleteJobInstance(ctx context.Context, id string) (JobOperation, error) {
 	request := struct {
 		JobInstanceID string `json:"jobInstanceId"`
 	}{JobInstanceID: id}
 	return client.requestOperation(ctx, "deleteLakehouseJobInstance", request)
 }
 
-func (client LakehouseClient) GetOperation(ctx context.Context, id string) (JobOperation, error) {
+func (client Client) GetOperation(ctx context.Context, id string) (JobOperation, error) {
 	request := struct {
 		OperationID string `json:"operationId"`
 	}{OperationID: id}
 	return client.requestOperation(ctx, "getLakehouseOperation", request)
 }
 
-func (client LakehouseClient) requestOperation(
+func (client Client) requestOperation(
 	ctx context.Context,
 	action string,
 	request any,
@@ -651,11 +620,14 @@ func (client LakehouseClient) requestOperation(
 	if err != nil {
 		return JobOperation{}, err
 	}
-	return decodeJobOperation(raw, action)
+	return client.decodeJobOperation(raw, action)
 }
 
-func decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
+func (client Client) decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
 	operation, err := parseJobOperation(raw)
+	if operation.Error != nil {
+		operation.Error.Message = safeErrorMessage(operation.Error.Message, client.token)
+	}
 	if err != nil {
 		return operation, invalidLakehouseResponse(action)
 	}
@@ -703,7 +675,7 @@ func parseJobOperation(raw json.RawMessage) (JobOperation, error) {
 	return operation, nil
 }
 
-func (client LakehouseClient) request(
+func (client Client) request(
 	ctx context.Context,
 	action string,
 	request,
@@ -716,12 +688,12 @@ func (client LakehouseClient) request(
 	return decodeLakehouseResponse(raw, action, response)
 }
 
-func (client LakehouseClient) call(ctx context.Context, action string, request any) (json.RawMessage, error) {
+func (client Client) call(ctx context.Context, action string, request any) (json.RawMessage, error) {
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	return Call(ctx, client.Transport, client.Profile, action, payload, client.ExplicitToken, client.LookupEnv, client.HelperStderr)
+	return client.Call(ctx, action, payload)
 }
 
 func decodeLakehouseResponse(raw json.RawMessage, action string, response any) error {

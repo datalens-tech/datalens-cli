@@ -124,7 +124,7 @@ func createJob(
 
 func submitJob(
 	ctx context.Context,
-	client api.LakehouseClient,
+	client api.Client,
 	request api.CreateJobRequest,
 	files *preparedJobFiles,
 ) (api.JobOperation, error) {
@@ -148,7 +148,7 @@ func submitJob(
 
 func createJobWithRetry(
 	ctx context.Context,
-	client api.LakehouseClient,
+	client api.Client,
 	request api.CreateJobRequest,
 ) (api.JobOperation, error) {
 	return RetrySubmission(ctx, func() (api.JobOperation, error) {
@@ -161,13 +161,13 @@ type createdJob struct {
 	OperationID string `json:"operationId"`
 }
 
-func waitForJob(ctx context.Context, client api.LakehouseClient, operation api.JobOperation) (createdJob, error) {
+func waitForJob(ctx context.Context, client api.Client, operation api.JobOperation) (createdJob, error) {
 	operation, err := WaitForCompletion(ctx, client, operation)
 	if err != nil {
 		return createdJob{}, err
 	}
 	if operation.Error != nil {
-		return createdJob{}, OperationFailure(client, operation.Error, "JOB_CREATE_FAILED", "Job creation failed.")
+		return createdJob{}, OperationFailure(operation.Error, "JOB_CREATE_FAILED", "Job creation failed.")
 	}
 	jobID := operation.CreatedJobID()
 	if strings.TrimSpace(jobID) == "" {

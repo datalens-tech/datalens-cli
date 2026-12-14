@@ -182,7 +182,7 @@ func shouldWaitForJobInstanceID(operation api.JobOperation) bool {
 func reportJobExecution(session lakehouse.Session, operation api.JobOperation) error {
 	instanceID := operation.JobInstanceID()
 	if operation.Error != nil {
-		failure := jobs.OperationFailure(session.Client, operation.Error, "JOB_EXECUTE_FAILED", "Job execution failed.")
+		failure := jobs.OperationFailure(operation.Error, "JOB_EXECUTE_FAILED", "Job execution failed.")
 		failure.OperationID = operation.ID
 		failure.JobInstanceID = instanceID
 		return failure

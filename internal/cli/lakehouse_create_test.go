@@ -655,7 +655,7 @@ exit 10
 	}{
 		{
 			name:      "missing token source",
-			wantError: "Pass --auth-token, configure a profile token command, or set DATALENS_TOKEN or DATALENS_TOKEN_PATH.",
+			wantError: "Pass --auth-token or set DATALENS_TOKEN or DATALENS_TOKEN_PATH.",
 		},
 		{
 			name:         "failed profile token command",
@@ -719,11 +719,12 @@ func jobArgs(configPath string, flags ...string) []string {
 func mockJobOptions(t *testing.T, endpoint string, tokenCommand []string, transport http.RoundTripper) cli.Options {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), "config")
-	profile := map[string]any{"installationType": "cloud", "organizationId": "org"}
+	profile := map[string]any{"installationType": "cloud", "organizationId": "org", "authType": "manual"}
 	if endpoint != "" {
 		profile["apiEndpoint"] = endpoint
 	}
 	if len(tokenCommand) != 0 {
+		profile["authType"] = "token-command"
 		profile["tokenCommand"] = tokenCommand
 	}
 	data, err := json.Marshal(map[string]any{

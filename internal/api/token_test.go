@@ -21,19 +21,13 @@ func TestProfileTokenCommand(t *testing.T) {
 		return ""
 	}
 	resolve := func(ctx context.Context, explicit *string, command []string) (string, error) {
-		return ResolveToken(ctx, nil, explicit, config.Profile{Installation: "yateam", TokenCommand: command}, lookup, nil)
+		return ClientOptions{ExplicitToken: explicit, Profile: config.Profile{Installation: "yateam", AuthType: config.AuthTokenCommand, TokenCommand: command}, LookupEnv: lookup}.resolveToken(ctx)
 	}
 	missing := []string{filepath.Join(t.TempDir(), "private-argument")}
 	explicit := "from-flag"
-	got, err := resolve(t.Context(), &explicit, missing)
-	if got != explicit || err != nil {
-		t.Fatal("explicit token did not take precedence")
-	}
+	_, err := resolve(t.Context(), &explicit, missing)
+	requireCode(t, err, "INVALID_USAGE", 2)
 	legacy := []string{filepath.FromSlash("./tools/helper"), "private-argument"}
-	got, err = resolve(t.Context(), &explicit, legacy)
-	if got != explicit || err != nil {
-		t.Fatal("explicit token did not override a saved relative token command")
-	}
 	_, err = resolve(t.Context(), nil, legacy)
 	requireCode(t, err, "AUTH_TOKEN_COMMAND_FAILED", 3)
 	if !strings.Contains(err.Error(), "absolute path") || strings.Contains(err.Error(), "private-argument") {
@@ -41,7 +35,7 @@ func TestProfileTokenCommand(t *testing.T) {
 	}
 	explicit = ""
 	_, err = resolve(t.Context(), &explicit, missing)
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
+	requireCode(t, err, "INVALID_USAGE", 2)
 
 	for _, tc := range []struct{ name, value, code string }{
 		{"plain", "a$b|c", ""},

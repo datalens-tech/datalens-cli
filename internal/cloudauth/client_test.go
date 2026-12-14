@@ -1,0 +1,336 @@
+package cloudauth
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/datalens-tech/datalens-cli/internal/config"
+	"github.com/datalens-tech/datalens-cli/internal/output"
+)
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func response(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func testClient(t *testing.T) *Client {
+	t.Helper()
+	store := config.Store{Dir: filepath.Join(t.TempDir(), "config")}
+	p := config.Profile{Installation: "cloud", Endpoint: "https://preprod.datalens.ru", APIEndpoint: "https://api.preprod.datalens.tech", OAuthEndpoint: "https://auth-preprod.yandex.cloud", AuthType: config.AuthBrowser}
+	if err := store.Create(t.Context(), "work", p); err != nil {
+		t.Fatal(err)
+	}
+	c := New(store, "work", p, transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected IAM request")
+		return nil, errors.New("unexpected request")
+	}))
+	c.OpenBrowser = func(ctx context.Context, address string) error {
+		u, _ := url.Parse(address)
+		q := u.Query()
+		return callbackRequest(q.Get("redirect_uri"), q.Get("state"), "code=secret-code", 200)
+	}
+	return c
+}
+
+func callbackRequest(redirect, state, query string, status int) error {
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(redirect + "?state=" + url.QueryEscape(state) + "&" + query)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != status || bytes.Contains(body, []byte("secret")) {
+		return errors.New("bad loopback response")
+	}
+	return nil
+}
+
+func verifyProof(t *testing.T, req *http.Request, jkt string, now time.Time) string {
+	t.Helper()
+	parts := strings.Split(req.Header.Get("DPoP"), ".")
+	if len(parts) != 3 {
+		t.Fatal("missing DPoP proof")
+	}
+	decode := func(s string) []byte {
+		data, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	var header struct {
+		Alg, Typ string
+		JWK      map[string]string
+	}
+	var claims struct {
+		HTM, HTU, JTI string
+		IAT           int64
+	}
+	if json.Unmarshal(decode(parts[0]), &header) != nil || header.Alg != "RS256" || header.Typ != "dpop+jwt" ||
+		len(header.JWK) != 3 || header.JWK["kty"] != "RSA" || header.JWK["e"] != "AQAB" {
+		t.Fatal("unexpected proof header")
+	}
+	if json.Unmarshal(decode(parts[1]), &claims) != nil || claims.HTM != "POST" || claims.HTU != req.URL.String() ||
+		claims.IAT != now.Unix() || claims.JTI == "" {
+		t.Fatal("unexpected proof claims")
+	}
+	n := header.JWK["n"]
+	// Independent canonical serialization, including the IAM-specific SHA-512.
+	sum := sha512.Sum512([]byte(`{"e":"AQAB","kty":"RSA","n":"` + n + `"}`))
+	if base64.RawURLEncoding.EncodeToString(sum[:]) != jkt {
+		t.Fatal("authorization and token keys differ")
+	}
+	key := &rsa.PublicKey{E: 65537, N: new(big.Int).SetBytes(decode(n))}
+	hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if key.N.BitLen() != 2048 || rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], decode(parts[2])) != nil {
+		t.Fatal("invalid signature")
+	}
+	return claims.JTI
+}
+
+func TestLoginAndRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c := testClient(t)
+	now := time.Unix(1800000000, 0)
+	c.now = func() time.Time { return now }
+	const issuer = "https://auth-preprod.yandex.cloud"
+	var params url.Values
+	ready := make(chan struct{})
+	c.OpenBrowser = func(ctx context.Context, address string) error {
+		u, err := url.Parse(address)
+		if err != nil || u.Scheme+"://"+u.Host+u.Path != issuer+"/oauth/authorize" {
+			t.Error("wrong authorization endpoint")
+			return errors.New("bad URL")
+		}
+		params = u.Query()
+		close(ready)
+		redirect, state := params.Get("redirect_uri"), params.Get("state")
+		r, err := url.Parse(redirect)
+		if err != nil || r.Hostname() != "127.0.0.1" || r.Scheme != "http" || r.Port() == "" || r.Path != "/auth/callback" ||
+			params.Get("client_id") != "yc.oauth.public-sdk" || params.Get("scope") != "openid offline_access" ||
+			params.Get("response_type") != "code" || params.Get("code_challenge_method") != "S256" || len(state) < 32 || params.Get("prompt") != "select_account" {
+			t.Error("invalid authorization parameters")
+			return errors.New("invalid parameters")
+		}
+		if err := callbackRequest(redirect, "wrong", "code=wrong", 404); err != nil {
+			t.Error(err)
+		}
+		return callbackRequest(redirect, state, "code=secret-code", 200)
+	}
+	seen := map[string]bool{}
+	c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != "POST" || req.URL.String() != issuer+"/oauth/token" || req.Header.Get("Authorization") != "" ||
+			!strings.HasPrefix(req.UserAgent(), "datalens-cli/") || req.ParseForm() != nil ||
+			req.Form.Get("client_id") != clientID || req.Form.Has("client_secret") {
+			t.Fatal("invalid token request")
+		}
+		<-ready
+		jti := verifyProof(t, req, params.Get("dpop_jkt"), now)
+		if seen[jti] {
+			t.Fatal("reused proof")
+		}
+		seen[jti] = true
+		if len(seen) == 1 {
+			verifier := req.Form.Get("code_verifier")
+			hash := sha256.Sum256([]byte(verifier))
+			if len(verifier) != 43 || base64.RawURLEncoding.EncodeToString(hash[:]) != params.Get("code_challenge") ||
+				req.Form.Get("code") != "secret-code" || req.Form.Get("redirect_uri") != params.Get("redirect_uri") ||
+				req.Form.Get("grant_type") != "authorization_code" {
+				t.Fatal("bad PKCE exchange")
+			}
+			return response(200, `{"access_token":"access1","refresh_token":"refresh1","expires_in":3600}`), nil
+		}
+		if req.Form.Get("grant_type") != "refresh_token" || len(req.Form) != 3 {
+			t.Fatal("invalid refresh request")
+		}
+		if len(seen) == 2 {
+			if req.Form.Get("refresh_token") != "refresh1" {
+				t.Fatal("missing refresh token")
+			}
+			return response(200, `{"access_token":"access2","refresh_token":"rotated","expires_in":3600}`), nil
+		}
+		if req.Form.Get("refresh_token") != "rotated" {
+			t.Fatal("lost rotated token")
+		}
+		return response(200, `{"access_token":"access3","expires_in":3600}`), nil
+	})
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := filepath.Glob(filepath.Join(c.store.Dir, "session-*.json")); err != nil || len(files) != 1 {
+		t.Fatal("missing session")
+	} else if info, err := os.Stat(files[0]); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatal("unsafe session permissions")
+	}
+	for i, want := range []string{"access1", "access2", "access3", "access3"} {
+		if got, err := c.Token(ctx); err != nil || got.Value != want || len(seen) != i+1 {
+			t.Fatalf("step %d: unexpected token, calls=%d err=%v", i, len(seen), err)
+		}
+		now = now.Add(3590 * time.Second)
+	}
+}
+
+func TestConcurrentRefreshAndFailures(t *testing.T) {
+	c := testClient(t)
+	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, `{"access_token":"old","refresh_token":"secret","expires_in":1}`), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := c.store.ReadSession(c.name)
+	for _, tc := range []struct {
+		status   int
+		body     string
+		login    bool
+		wantCode string
+	}{
+		{200, `{"access_token":"secret","expires_in":3600}`, true, "AUTH_CLOUD_FAILED"},
+		{400, `{"error":"invalid_token"}`, true, "AUTH_CLOUD_FAILED"},
+		{400, `{"error":"invalid_dpop_proof"}`, false, "AUTH_CLOUD_FAILED"},
+		{401, `{"error_description":"secret"}`, false, "AUTH_LOGIN_REQUIRED"},
+		{500, "secret", false, "AUTH_CLOUD_FAILED"},
+		{200, "garbage secret", false, "AUTH_CLOUD_FAILED"},
+		{307, "secret", false, "AUTH_CLOUD_FAILED"},
+		{0, "secret", false, "AUTH_CLOUD_FAILED"},
+	} {
+		c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+			if tc.status == 0 {
+				return nil, errors.New(tc.body)
+			}
+			if req.URL.Host != "auth-preprod.yandex.cloud" {
+				t.Fatal("followed redirect")
+			}
+			r := response(tc.status, tc.body)
+			r.Header = http.Header{"Location": {"https://example.org/secret"}}
+			return r, nil
+		})
+		var err error
+		if tc.login {
+			err = c.Login(ctx, io.Discard)
+		} else {
+			_, err = c.Token(ctx)
+		}
+		var problem *output.Error
+		if !errors.As(err, &problem) || problem.ExitCode != 3 || problem.Code != tc.wantCode || strings.Contains(err.Error(), "secret") ||
+			tc.wantCode == "AUTH_LOGIN_REQUIRED" && !strings.Contains(err.Error(), "datalens auth login --profile=work") {
+			t.Fatalf("status %d, want %s: %v", tc.status, tc.wantCode, err)
+		}
+		if after, _ := c.store.ReadSession(c.name); !bytes.Equal(before, after) {
+			t.Fatal("lost session")
+		}
+	}
+	var calls atomic.Int32
+	c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		return response(200, `{"access_token":"new","refresh_token":"rotated","expires_in":3600}`), nil
+	})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if token, err := c.Token(ctx); err != nil || token.Value != "new" {
+				t.Errorf("concurrent refresh failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("got %d refreshes", calls.Load())
+	}
+}
+
+func TestBrowserCancellation(t *testing.T) {
+	c := testClient(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	var redirect string
+	c.OpenBrowser = func(_ context.Context, address string) error {
+		u, _ := url.Parse(address)
+		redirect = u.Query().Get("redirect_uri")
+		cancel()
+		return nil
+	}
+	if err := c.Login(ctx, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if err := callbackRequest(redirect, "wrong", "code=ignored", 404); err == nil {
+		t.Fatal("listener still open")
+	}
+}
+
+func TestManualSignInTimeout(t *testing.T) {
+	c := testClient(t)
+	c.OpenBrowser = func(context.Context, string) error { return errors.New("secret launcher diagnostics") }
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	_, err := c.authorize(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, &out)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(out.String(), c.issuer+"/oauth/authorize?") || strings.Contains(out.String(), "secret") {
+		t.Fatalf("unexpected manual sign-in fallback: %v", err)
+	}
+}
+
+func TestSessionBoundToEndpointAndProfile(t *testing.T) {
+	c := testClient(t)
+	p, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.Create(t.Context(), "Work", p); err != nil {
+		t.Fatal(err)
+	}
+	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, `{"access_token":"original","refresh_token":"secret","expires_in":3600}`), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := c.store.ReadSession("Work"); err != nil || data != nil {
+		t.Fatal("mixed case-sensitive profiles")
+	}
+	other := New(c.store, "Work", p, c.transport)
+	data, err := c.store.ReadSession(c.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.UpdateSession(ctx, "Work", func(config.Profile) ([]byte, error) { return data, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := other.Token(ctx); err == nil || token.Value != "" {
+		t.Fatal("accepted a copied session")
+	}
+	if err := c.store.UpdateSession(ctx, c.name, func(config.Profile) ([]byte, error) { return []byte("damaged"), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c.Token(ctx); err == nil || token.Value != "" || !strings.Contains(err.Error(), "datalens auth login --profile=work") {
+		t.Fatal("accepted a corrupted session")
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,21 +16,35 @@ import (
 
 const maxTokenSize = 64 << 10
 
-func ResolveToken(ctx context.Context, transport http.RoundTripper, explicit *string, profile config.Profile, lookupEnv func(string) string, helperStderr io.Writer) (string, error) {
-	if explicit != nil {
-		return validateToken(*explicit)
+func (opts ClientOptions) resolveToken(ctx context.Context) (string, error) {
+	profile := opts.Profile
+	if opts.ExplicitToken != nil && profile.AuthType != config.AuthManual {
+		return "", &output.Error{Code: "INVALID_USAGE", Message: "--auth-token requires a profile with --auth-type=manual.", ExitCode: 2}
 	}
-	if len(profile.TokenCommand) > 0 {
-		if profile.HasRelativeTokenCommand() {
-			return "", &output.Error{Code: "AUTH_TOKEN_COMMAND_FAILED", Message: "The saved token command has a relative executable path. Set tokenCommand[0] in this profile's config.json entry to the executable's absolute path.", ExitCode: 3}
+	switch profile.AuthType {
+	case config.AuthManual:
+		if opts.ExplicitToken != nil {
+			return validateToken(*opts.ExplicitToken)
 		}
-		return runTokenCommand(ctx, profile.TokenCommand, helperStderr)
+		return manualToken(profile.Installation, opts.LookupEnv)
+	case config.AuthBrowser:
+		if opts.CloudToken != nil {
+			return opts.CloudToken(ctx)
+		}
+	case config.AuthTokenCommand:
+		if profile.HasRelativeTokenCommand() {
+			return "", &output.Error{Code: "AUTH_TOKEN_COMMAND_FAILED", Message: "Set tokenCommand[0] in this profile's config.json entry to the executable's absolute path.", ExitCode: 3}
+		}
+		return runTokenCommand(ctx, profile.TokenCommand, opts.HelperStderr)
+	case config.AuthServiceAccount:
+		return exchangeServiceAccountToken(ctx, opts.Transport, profile)
 	}
-	if profile.ServiceAccount != nil {
-		return exchangeServiceAccountToken(ctx, transport, profile)
-	}
+	return "", &output.Error{Code: "PROFILE_INVALID", Message: "Check the authentication type in the selected profile.", ExitCode: 2}
+}
+
+func manualToken(installation string, lookupEnv func(string) string) (string, error) {
 	tokenSources := "DATALENS_TOKEN or DATALENS_TOKEN_PATH"
-	if profile.Installation == "yateam" {
+	if installation == "yateam" {
 		if token := lookupEnv("DATALENS_OAUTH_TOKEN"); token != "" {
 			return validateToken(token)
 		}
@@ -42,7 +55,7 @@ func ResolveToken(ctx context.Context, transport http.RoundTripper, explicit *st
 	}
 	path := lookupEnv("DATALENS_TOKEN_PATH")
 	if path == "" {
-		return "", &output.Error{Code: "AUTH_TOKEN_REQUIRED", Message: "Pass --auth-token, configure a profile token command, or set " + tokenSources + ".", ExitCode: 3}
+		return "", &output.Error{Code: "AUTH_TOKEN_REQUIRED", Message: "Pass --auth-token or set " + tokenSources + ".", ExitCode: 3}
 	}
 	unreadable := &output.Error{Code: "AUTH_TOKEN_FILE_INVALID", Message: "DATALENS_TOKEN_PATH must point to a readable, regular token file.", ExitCode: 2}
 	info, err := os.Stat(path)

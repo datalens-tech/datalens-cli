@@ -46,7 +46,7 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeKey(&pem.Block{Type: "PRIVATE KEY", Bytes: p8})
-	p := config.Profile{APIEndpoint: "https://api.example.com/prefix/api", ServiceAccount: &config.ServiceAccount{ID: "subject", KeyID: "key", PrivateKeyFile: path}}
+	p := config.Profile{APIEndpoint: "https://api.example.com/prefix/api", AuthType: config.AuthServiceAccount, ServiceAccount: &config.ServiceAccount{ID: "subject", KeyID: "key", PrivateKeyFile: path}}
 	enc := base64.RawURLEncoding
 	accessToken := enc.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Unix()+60))) + ".c2ln"
 	transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {

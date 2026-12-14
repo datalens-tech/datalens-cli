@@ -1,0 +1,436 @@
+package cli_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/datalens-tech/datalens-cli/internal/config"
+)
+
+func browserCallback(query string) func(context.Context, string) error {
+	return browserCallbackAt("https://auth.yandex.cloud", query)
+}
+
+func browserCallbackAt(issuer, query string) func(context.Context, string) error {
+	return func(_ context.Context, address string) error {
+		u, err := url.Parse(address)
+		if err != nil || !strings.HasPrefix(address, issuer+"/oauth/authorize?") {
+			return errors.New("wrong issuer")
+		}
+		client := http.Client{Timeout: 2 * time.Second}
+		res, err := client.Get(u.Query().Get("redirect_uri") + "?state=" + u.Query().Get("state") + "&" + query)
+		if err != nil {
+			return err
+		}
+		return res.Body.Close()
+	}
+}
+
+const defaultSignInEndpoints = "OAuth endpoint: https://auth.yandex.cloud\nDataLens API: https://api.datalens.tech\n"
+
+func TestCloudSessionCommands(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	store := config.Store{Dir: filepath.Join(t.TempDir(), "config")}
+	env := map[string]string{"DATALENS_CONFIG_DIR": store.Dir}
+	opts := testOptions(env)
+	opts.IsTerminal = func(io.Reader) bool { return true }
+	opts.OpenBrowser = browserCallback("code=secret-code")
+	for _, name := range []string{"other", "work"} {
+		if result := execute(ctx, opts, "profiles", "create", name, "--installation-type=cloud", "--organization=org"); result.code != 0 {
+			t.Fatal(result)
+		}
+	}
+	var calls, exchanges int
+	want := "secret-new"
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "auth.yandex.cloud" && r.URL.Path == "/oauth/token" {
+			exchanges++
+			if r.Header.Get("DPoP") == "" || r.ParseForm() != nil {
+				t.Fatal("missing proof or form")
+			}
+			switch exchanges {
+			case 1, 3:
+				if r.PostForm.Get("code") != "secret-code" {
+					t.Fatal("missing code")
+				}
+				return schemaResponse(`{"access_token":"secret-initial","expires_in":2,"refresh_token":"secret-refresh"}`), nil
+			case 2:
+				if r.PostForm.Get("refresh_token") != "secret-refresh" {
+					t.Fatal("missing refresh token")
+				}
+				return schemaResponse(`{"access_token":"secret-new","expires_in":3600}`), nil
+			}
+			t.Fatal("unexpected IAM request")
+		}
+		calls++
+		if r.URL.Host != "api.datalens.tech" || r.Header.Get("Authorization") != "Bearer "+want ||
+			r.Header.Get("x-dl-org-id") != "org" || r.Header.Get("DPoP") != "" {
+			t.Fatal("unexpected API credentials")
+		}
+		if r.URL.Path == "/rpc/getLakehouseJob" {
+			return schemaResponse(jobReadResponse), nil
+		}
+		return schemaResponse(`{}`), nil
+	})
+	run := func(code int, args ...string) execution {
+		t.Helper()
+		result := execute(ctx, opts, args...)
+		if strings.Contains(result.stdout+result.stderr, "secret-") || strings.Contains(result.stdout+result.stderr, "privateKey") {
+			t.Fatal("leaked secrets")
+		}
+		if result.code != code {
+			t.Fatalf("%v: %#v", args, result)
+		}
+		return result
+	}
+	env["DATALENS_TOKEN"] = "secret-env"
+	if res := run(0, "auth", "login", "--profile=work", "--debug"); res.stdout != "Successfully signed in to Yandex Cloud for profile 'work'.\n" ||
+		!strings.Contains(res.stderr, defaultSignInEndpoints+"Waiting for authentication...") || strings.Contains(res.stderr, "take precedence") {
+		t.Fatal(res)
+	}
+	if doc, err := store.Load(); err != nil || doc.Profiles["work"].AuthType != config.AuthBrowser {
+		t.Fatal("profile lost browser authentication")
+	}
+	if data, err := os.ReadFile(filepath.Join(store.Dir, "config.json")); err != nil || strings.Contains(string(data), "secret-") || strings.Contains(string(data), "privateKey") {
+		t.Fatal("profile contains secrets")
+	}
+	opts.IsTerminal = func(io.Reader) bool { return false }
+	env["DATALENS_PROFILE"] = "work"
+	run(2, "rpc", "getTenantDetails", "--auth-token=secret-flag")
+	if exchanges != 1 || calls != 0 {
+		t.Fatal("flag triggered authentication")
+	}
+	run(0, "rpc", "getTenantDetails")
+	delete(env, "DATALENS_TOKEN")
+
+	env["DATALENS_TOKEN_PATH"] = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(env["DATALENS_TOKEN_PATH"], []byte("secret-file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "rpc", "getTenantDetails")
+	delete(env, "DATALENS_TOKEN_PATH")
+	run(0, "rpc", "getWorkbook", "--help")
+	run(0, "schema", "show", "getWorkbook")
+	if res := run(2, "rpc", "getWorkbook", "--profile=work"); !strings.Contains(res.stderr, "--profile=work") || !strings.Contains(res.stderr, "workbookId") {
+		t.Fatal(res)
+	}
+	run(3, "rpc", "getTenantDetails", "--profile=other", "--format=json")
+	if exchanges != 2 || calls != 2 {
+		t.Fatalf("early auth: %d exchanges, %d calls", exchanges, calls)
+	}
+	want = "secret-new"
+	run(0, "rpc", "getWorkbook", `{"workbookId":"w"}`, "--format=json", "--debug")
+	run(0, "lakehouse", "jobs", "get", "--job-id=job-1", "--format=json")
+	run(0, "tenant", "settings", "show")
+	if exchanges != 2 || calls != 5 {
+		t.Fatalf("refresh: %d exchanges, %d calls", exchanges, calls)
+	}
+	run(0, "auth", "logout", "--format=json")
+	run(3, "rpc", "getTenantDetails", "--format=json")
+	run(0, "schema", "show", "getWorkbook")
+	opts.IsTerminal = func(io.Reader) bool { return true }
+	run(0, "auth", "login")
+	run(0, "profiles", "delete", "work", "--confirm=yes")
+	if data, err := store.ReadSession("work"); err != nil || data != nil {
+		t.Fatal("profile deletion left credentials behind")
+	}
+}
+
+func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
+	opts, store := setupOptions(t, "")
+	for name, p := range map[string]config.Profile{
+		"team":   {Installation: "yateam"},
+		"custom": {Installation: "cloud", AuthType: config.AuthManual},
+		"helper": {Installation: "cloud", TokenCommand: []string{"yc", "iam", "create-token"}},
+		"work":   {Installation: "cloud"},
+	} {
+		if err := store.Create(t.Context(), name, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts.OpenBrowser = func(context.Context, string) error {
+		t.Error("unexpected browser")
+		return errors.New("unexpected browser")
+	}
+	for _, args := range [][]string{{"--profile=team"}, {"--profile=custom"}, {"--profile=helper"}, {"--profile=work", "--non-interactive"}, {"--profile=work", "--format=json"}, {"--profile=work", "--auth-token=explicit"}} {
+		res := execute(t.Context(), opts, append([]string{"auth", "login"}, args...)...)
+		if res.code != 2 {
+			t.Fatalf("%v: %v", args, res)
+		}
+	}
+	opts.IsTerminal = func(io.Reader) bool { return false }
+	assertFailure(t, execute(t.Context(), opts, "auth", "login", "--profile=work", "--format=json"), 2, "INVALID_USAGE")
+}
+
+func TestSetupBrowserLoginDenied(t *testing.T) {
+	opts, store := setupOptions(t, "1\n\norg\nwork\nyes\n")
+	opts.OpenBrowser = browserCallback("error=access_denied&error_description=secret")
+	result := execute(t.Context(), opts, "setup", "--timeout=5s")
+	if result.code != 3 || !strings.Contains(result.stderr, "datalens auth login --profile=work") || strings.Contains(result.stderr, "secret") {
+		t.Fatal(result)
+	}
+	if doc, err := store.Load(); err != nil || doc.ActiveName() != "work" || doc.Profiles["work"].AuthType != config.AuthBrowser || len(doc.Profiles["work"].TokenCommand) != 0 {
+		t.Fatal("expected saved profile without helper")
+	}
+	if res := execute(t.Context(), opts, "schema", "show", "getWorkbook"); res.code != 0 {
+		t.Fatal(res)
+	}
+}
+
+func TestCloudAuthTypes(t *testing.T) {
+	opts, store := setupOptions(t, "")
+	for _, tc := range []struct {
+		name, want string
+		flags      []string
+	}{
+		{"default", "browser", nil},
+		{"env", "manual", []string{"--auth-type=manual"}},
+		{"browser", "browser", []string{"--auth-type=browser"}},
+		{"helper", "token-command", []string{"--token-cmd=yc iam create-token"}},
+	} {
+		args := append([]string{"profiles", "create", tc.name, "--installation-type=cloud"}, tc.flags...)
+		if res := execute(t.Context(), opts, args...); res.code != 0 {
+			t.Fatal(res)
+		}
+		doc, err := store.Load()
+		if err != nil || doc.Profiles[tc.name].AuthType != tc.want {
+			t.Fatalf("%s: %v, %v", tc.name, doc, err)
+		}
+	}
+	for _, flags := range [][]string{
+		{"--auth-type=browser", "--installation-type=yateam"},
+		{"--oauth-endpoint=http://example.org"},
+		{"--installation-type=yateam", "--oauth-endpoint=https://example.org"},
+		{"--auth-type=service-account"},
+		{"--auth-type=browser", "--token-cmd=helper"},
+		{"--auth-type=manual", "--token-cmd=helper"},
+		{"--auth-type=token-command"},
+		{"--auth-type=unknown"},
+	} {
+		args := append([]string{"profiles", "create", "invalid", "--format=json"}, flags...)
+		assertFailure(t, execute(t.Context(), opts, args...), 2, "PROFILE_INVALID")
+	}
+	for _, name := range []string{"env", "helper"} {
+		for _, command := range []string{"logout", "create-token"} {
+			assertFailure(t, execute(t.Context(), opts, "auth", command, "--profile="+name, "--format=json"), 2, "INVALID_USAGE")
+		}
+	}
+	assertFailure(t, execute(t.Context(), opts, "auth", "create-token", "--profile=browser", "--auth-token=explicit", "--format=json"), 2, "INVALID_USAGE")
+}
+
+func TestBrowserSignInAndCreateToken(t *testing.T) {
+	for _, refreshError := range []string{"invalid_grant", "invalid_token"} {
+		t.Run(refreshError, func(t *testing.T) {
+			testBrowserSignInAndCreateToken(t, refreshError)
+		})
+	}
+}
+
+func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	env := map[string]string{"DATALENS_CONFIG_DIR": filepath.Join(t.TempDir(), "config")}
+	opts := testOptions(env)
+	opts.IsTerminal = func(io.Reader) bool { return true }
+	opts.OutputsAreTerminals = true
+	opts.In = strings.NewReader("\n")
+	opts.OpenBrowser = func(context.Context, string) error {
+		t.Error("unexpected browser")
+		return errors.New("unexpected browser")
+	}
+	run := func(args ...string) execution { return execute(ctx, opts, args...) }
+	if r := run("profiles", "create", "work", "--auth-type=browser", "--organization=org"); r.code != 0 {
+		t.Fatal(r)
+	}
+	if r := run("rpc", "getWorkbook"); r.code != 2 || !strings.Contains(r.stderr, "workbookId") {
+		t.Fatal(r)
+	}
+	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+	for _, args := range [][]string{{"auth", "create-token", "--non-interactive"}, {"tenant", "settings", "show", "--format=json"}} {
+		if r := run(args...); r.code != 3 || !strings.Contains(r.stderr, "auth login --profile=work") {
+			t.Fatal(r)
+		}
+	}
+	env["CI"] = "true"
+	if r := run("auth", "create-token"); r.code != 3 {
+		t.Fatal(r)
+	}
+	delete(env, "CI")
+	opts.OutputsAreTerminals = false
+	if r := run("auth", "create-token"); r.code != 3 {
+		t.Fatal(r)
+	}
+	opts.OutputsAreTerminals = true
+	opts.In = strings.NewReader("no\n")
+	if r := run("tenant", "settings", "show"); r.code != 3 || !strings.Contains(r.stderr, "Press Enter") {
+		t.Fatal(r)
+	}
+	opts.In = strings.NewReader("\n")
+	opts.OpenBrowser = browserCallback("code=secret-code")
+	var exchanges, calls int
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "auth.yandex.cloud" {
+			exchanges++
+			if r.ParseForm() != nil || r.Header.Get("DPoP") == "" {
+				t.Fatal("bad token request")
+			}
+			switch exchanges {
+			case 1:
+				if r.PostForm.Get("code") != "secret-code" {
+					t.Fatal("missing authorization code")
+				}
+				return schemaResponse(`{"access_token":"initial","refresh_token":"secret-refresh","expires_in":3600}`), nil
+			case 2:
+				if r.PostForm.Get("refresh_token") != "secret-refresh" {
+					t.Fatal("missing refresh token")
+				}
+				return schemaResponse(`{"access_token":"renewed","expires_in":3600}`), nil
+			case 3:
+				return nil, errors.New("temporary network failure")
+			case 4, 5:
+				resp := schemaResponse(`{"error":"` + refreshError + `"}`)
+				resp.StatusCode = http.StatusBadRequest
+				return resp, nil
+			case 6:
+				if r.PostForm.Get("code") != "secret-code" {
+					t.Fatal("missing second authorization code")
+				}
+				return schemaResponse(`{"access_token":"relogin","refresh_token":"secret-next","expires_in":3600}`), nil
+			}
+			t.Fatal("unexpected exchange")
+		}
+		calls++
+		if r.URL.Path != "/rpc/getTenantDetails" || r.Header.Get("Authorization") != "Bearer initial" {
+			t.Fatal("unexpected RPC")
+		}
+		return schemaResponse(`{"ok":true}`), nil
+	})
+	const prompt = "Sign in to Yandex Cloud for profile 'work'.\n" +
+		defaultSignInEndpoints +
+		"Your browser will open for authentication.\n" +
+		"After signing in, return to the terminal.\n\nPress Enter to continue..."
+	if r := run("tenant", "settings", "show"); r.code != 0 || r.stderr != prompt+"Waiting for authentication...\n" || document(t, r.stdout)["ok"] != true {
+		t.Fatal(r)
+	}
+	env["DATALENS_TOKEN"] = "env-secret"
+	env["DATALENS_TOKEN_PATH"] = "missing"
+	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "initial\n" || r.stderr != "" {
+		t.Fatal(r)
+	}
+	expire := func() {
+		t.Helper()
+		store := config.Store{Dir: env["DATALENS_CONFIG_DIR"]}
+		err := store.UpdateSession(ctx, "work", func(config.Profile) ([]byte, error) {
+			data, err := store.ReadSession("work")
+			if err != nil {
+				return nil, err
+			}
+			var s map[string]any
+			if err := json.Unmarshal(data, &s); err != nil {
+				return nil, err
+			}
+			s["expiresAt"] = time.Now().Add(-time.Hour)
+			return json.Marshal(s)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire()
+	r := run("auth", "create-token", "--format=json", "--non-interactive")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatal(r)
+	}
+	got := document(t, r.stdout)
+	exp, err := time.Parse(time.RFC3339, got["expiresAt"].(string))
+	if len(got) != 2 || got["accessToken"] != "renewed" || err != nil || time.Until(exp) < 59*time.Minute {
+		t.Fatal(r)
+	}
+	expire()
+	if r := run("auth", "create-token"); r.code != 3 || strings.Contains(r.stderr, "Press Enter") || r.stdout != "" {
+		t.Fatal(r)
+	}
+	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+	opts.In = strings.NewReader("\n")
+	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "relogin\n" || !strings.Contains(r.stderr, "Press Enter") {
+		t.Fatal(r)
+	}
+	if exchanges != 6 || calls != 1 {
+		t.Fatalf("%d exchanges, %d RPCs", exchanges, calls)
+	}
+	if r := run("auth", "logout"); r.code != 0 {
+		t.Fatal(r)
+	}
+	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+}
+
+func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	opts, store := setupOptions(t, "")
+	const issuer = "https://oauth.example.org/base"
+	const api = "https://api.example.org/dl"
+	run := func(args ...string) execution { return execute(ctx, opts, args...) }
+	if r := run("profiles", "create", "work", "--installation-type=cloud", "--organization=org",
+		"--endpoint=https://ui.example.org", "--api-endpoint="+api+"/", "--oauth-endpoint="+issuer+"/"); r.code != 0 {
+		t.Fatal(r)
+	}
+	configFile := filepath.Join(store.Dir, "config.json")
+	readConfig := func() string {
+		t.Helper()
+		data, err := os.ReadFile(configFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := readConfig()
+	opts.OpenBrowser = browserCallbackAt(issuer, "code=secret-code")
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case issuer + "/oauth/token":
+			return schemaResponse(`{"access_token":"initial","refresh_token":"secret-refresh","expires_in":3600}`), nil
+		case api + "/rpc/getTenantDetails":
+			if r.Header.Get("Authorization") != "Bearer initial" {
+				t.Fatal("unexpected bearer token")
+			}
+			return schemaResponse(`{"ok":true}`), nil
+		default:
+			t.Fatalf("unexpected request to %s", r.URL)
+			return nil, nil
+		}
+	})
+	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || !strings.Contains(r.stderr, api) {
+		t.Fatal(r)
+	}
+	if readConfig() != before {
+		t.Fatal("login changed the profile")
+	}
+	if r := run("tenant", "settings", "show"); r.code != 0 || document(t, r.stdout)["ok"] != true {
+		t.Fatal(r)
+	}
+	opts.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("old session sent to a different endpoint")
+		return nil, nil
+	})
+	for _, endpoint := range []string{issuer, api} {
+		changed := strings.Replace(before, endpoint, "https://changed.example.org", 1)
+		if changed == before {
+			t.Fatalf("missing endpoint %s", endpoint)
+		}
+		if err := os.WriteFile(configFile, []byte(changed), 0600); err != nil {
+			t.Fatal(err)
+		}
+		assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+	}
+}

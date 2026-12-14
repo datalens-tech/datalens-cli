@@ -66,35 +66,96 @@ Before sending a request, the CLI checks the arguments against the selected prof
 
 ### Profiles and authentication
 
-A profile stores the installation type and endpoints. Create your first profile with `datalens setup` or `datalens profiles create`. The first profile becomes active automatically. Use `--endpoint` for the HTTPS UI address and `--api-endpoint` to override the derived API address.
+A profile stores the installation type, endpoints and authentication method. Create your first profile with `datalens setup` or `datalens profiles create`. The first profile becomes active automatically. Use `--endpoint` for the HTTPS UI address and `--api-endpoint` for the API address.
 
 | Installation type | Default UI | Default API | Credentials |
 | --- | --- | --- | --- |
-| `cloud` | `https://datalens.ru` | `https://api.datalens.tech` | IAM token and organization ID |
+| `cloud` | `https://datalens.ru` | `https://api.datalens.tech` | Browser sign-in or IAM token, plus an organization ID |
 | `yateam` | `https://datalens.yandex-team.ru` | `https://api.datalens.yandex.net` | OAuth token |
 | `on-premises` | Supply `--endpoint` | UI address | Bearer token or service account key |
 | `stackland` | Supply `--endpoint` | UI address | Bearer token and organization ID |
 
-For scripts, create the profile with flags. Use `profiles activate` to switch between saved profiles. For a custom UI address, supply the installation type. On-premises and Stackland use that address for RPCs. Custom Cloud and Yandex Team profiles default to the UI address plus `/api`.
+For scripts, create the profile with flags. Use `profiles activate` to switch between saved profiles. For a custom UI address, supply the installation type. On-premises and Stackland use that address for RPCs. Custom Cloud and Yandex Team profiles default to the UI address plus `/api` unless you specify `--api-endpoint`. The Cloud OAuth endpoint defaults to `https://auth.yandex.cloud` regardless of the UI address.
 
 ```sh
-datalens profiles create work --installation-type=cloud --organization=your-organization-id --token-cmd='yc iam create-token'
+datalens profiles create work --installation-type=cloud --organization=your-organization-id
+datalens profiles create ci --installation-type=cloud --auth-type=manual --organization=your-organization-id
+datalens profiles create via-yc --installation-type=cloud --token-cmd='yc iam create-token' --organization=your-organization-id
 datalens profiles activate work
 ```
 
 Profile selection order is `--profile`, `DATALENS_PROFILE`, then the active profile. If the configuration omits the active profile, the CLI uses the alphabetically first saved profile. If `DATALENS_PROFILE` names a missing profile, `datalens profiles list` shows the saved profiles with a warning and leaves the selection empty. Cloud and Stackland use the organization saved with `--organization`, or `DATALENS_ORG_ID` if none was saved.
 
-The CLI uses the first configured token source. A profile with a token command or service account uses it even when a token is set in the environment.
+Each profile uses a single authentication method. Select it with `--auth-type` or accept the default. Run `datalens profiles list` to see the method for each profile.
 
-1. `--auth-token` for the current call.
-2. The selected profile’s token command or service account key.
-3. `DATALENS_OAUTH_TOKEN` for Yandex Team profiles only.
-4. `DATALENS_TOKEN`.
-5. The file named by `DATALENS_TOKEN_PATH`.
+| Authentication method | Availability | How the CLI gets a token |
+| --- | --- | --- |
+| `browser` | Cloud only, default there | Use the saved Cloud session and refresh the IAM token when needed. |
+| `manual` | All installations, default outside Cloud | Read a token supplied by the caller. |
+| `token-command` | All installations | Run the helper specified by `--token-cmd`. Selecting `yc` in setup configures this method. |
+| `service-account` | On-premises only | Exchange a signed JWT using the configured service account key. |
 
-The CLI runs a token command directly without a shell. Each `lakehouse jobs` command runs it once per invocation. Other commands run it once per API call. A bare executable name such as `yc` uses `PATH`. When you create a profile with a relative executable path such as `./get-token`, the CLI saves its absolute path. If a v0.1.0 profile already contains a relative helper path, set the first entry of its `tokenCommand` array in `config.json` to the absolute path. Quote arguments containing spaces inside the command string. To select a specific `yc` profile, use e.g. `--token-cmd='yc iam create-token --profile work-cloud'`. The program must exit successfully and print one token to stdout. In text mode, its stderr reaches your terminal, so you can follow sign-in instructions. With `--format=json`, the CLI suppresses the helper’s stderr to keep its own errors machine-readable. If the helper fails, the request stops. The CLI never saves the returned token.
+Supplying `--token-cmd` or the service account flags selects the corresponding method automatically. If you also pass `--auth-type`, it must match those settings.
+
+Only `manual` accepts `--auth-token` or reads token environment variables. In order of precedence, it uses `--auth-token`, `DATALENS_OAUTH_TOKEN` (Yandex Team only), `DATALENS_TOKEN`, then the file named by `DATALENS_TOKEN_PATH`. Other methods ignore these variables and reject `--auth-token` for API calls.
+
+The CLI saves the method in `authType` in `config.json`. A Cloud profile using the default endpoints looks like this.
+
+```json
+{
+  "installationType": "cloud",
+  "endpoint": "https://datalens.ru",
+  "apiEndpoint": "https://api.datalens.tech",
+  "oauthEndpoint": "https://auth.yandex.cloud",
+  "organizationId": "your-organization-id",
+  "authType": "browser"
+}
+```
+
+A helper profile stores its argument array in `tokenCommand`. A service account profile stores its key settings in `serviceAccount`. If your development build used `"authType": "external"`, change the value to `manual`. Recreate profiles that lack `authType` or use a nested `auth` object.
+
+The CLI runs a token command directly without a shell, once per invocation that needs a token. A bare executable name such as `yc` uses `PATH`. When you create a profile with a relative executable path such as `./get-token`, the CLI saves its absolute path. Quote arguments containing spaces inside the command string. To select a specific `yc` profile, use e.g. `--token-cmd='yc iam create-token --profile work-cloud'`. The program must exit successfully and print one token to stdout. In text mode, its stderr reaches your terminal, so you can follow sign-in instructions. With `--format=json`, the CLI suppresses the helper’s stderr to keep its own errors machine-readable. If the helper fails, the request stops. The CLI never saves the returned token.
 
 Use `profiles list` to find a profile with invalid settings. You can delete that profile or continue using another one. To change a profile’s settings, delete it and create it again. Use `datalens profiles delete work --confirm=yes` in scripts. You can delete any profile, including one named `default`. When you delete the active profile, the first remaining profile in alphabetical order becomes active.
+
+#### Sign in to Yandex Cloud in a browser
+
+Choose **Sign in through a browser** in `datalens setup` to sign in immediately. Alternatively, create a browser profile without opening the browser.
+
+```sh
+datalens profiles create browser --installation-type=cloud --auth-type=browser --organization=your-organization-id
+datalens tenant settings show --profile=browser
+```
+
+`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. Signing in leaves the profile settings unchanged.
+
+If a browser session is missing or can no longer be refreshed, press Enter to sign in and continue the original command. The CLI prompts only in text mode when stdin, stdout and stderr are terminals. In CI, with redirected streams, with `--non-interactive` or with `--format=json`, sign in separately in a terminal first. The CLI can refresh an existing session without interaction in all modes.
+
+Sign in on the same computer as the CLI. The browser returns to `127.0.0.1` on a temporary port. If the browser fails to start, open the URL printed in your terminal. Browser sign-in has a separate five-minute allowance by default. An explicit `--timeout` on the original command covers the whole operation. If your organization requires a hardware key, use an IAM token or a compatible token command instead.
+
+#### Get an IAM token for another local application
+
+```sh
+datalens auth login --profile=browser
+datalens auth create-token --profile=browser --format=json --non-interactive
+```
+
+`auth create-token` prints only the IAM token in text mode. JSON output contains `accessToken` and its RFC 3339 expiry, `expiresAt`. Keep this output private. The command uses only the selected Cloud OAuth session, ignores token environment variables, and rejects `--auth-token` and token commands. It reuses the saved IAM token when more than a minute remains and refreshes it otherwise. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty. Run `datalens auth login` in a terminal for the same profile.
+
+**Keep the configuration directory private.** Each profile’s IAM token, refresh token and private DPoP key are stored together, unencrypted, in a separate `session-<hash>.json` next to `config.json`. On macOS and Linux, only the owner can read or write the session file. Anyone who copies it can use the session.
+
+Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, its authentication type and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Neither operation revokes tokens in IAM or changes other token sources.
+
+Set `--oauth-endpoint` to the Cloud OAuth base URL. The CLI appends `/oauth/authorize` and `/oauth/token`. Use only trusted HTTPS endpoints. Changing the API or OAuth endpoint requires a new sign-in. For preproduction, supply all three addresses.
+
+```sh
+datalens profiles create dl-preprod --installation-type=cloud --auth-type=browser \
+  --endpoint=https://preprod.datalens.ru \
+  --api-endpoint=https://api.preprod.datalens.tech \
+  --oauth-endpoint=https://auth-preprod.yandex.cloud \
+  --organization=your-organization-id
+datalens auth login --profile=dl-preprod
+```
 
 ### Scripting
 
@@ -199,10 +260,10 @@ Run `make check` for formatting and vet, `make test` for Go tests with the race 
 
 ### Create a Lakehouse Job
 
-Select a Cloud profile configured for your DataLens organization. For a manual run, pass an IAM token in `--auth-token`. If you already have an authenticated `yc` profile, you can get a token with `yc iam create-token`.
+Select a Cloud profile configured for your DataLens organization. For a `manual` profile, you can pass an IAM token in `--auth-token`. If you already have an authenticated `yc` profile, you can get a token with `yc iam create-token`.
 
 ```sh
-datalens lakehouse jobs create --profile=work --auth-token="$IAM_TOKEN" \
+datalens lakehouse jobs create --profile=ci --auth-token="$IAM_TOKEN" \
   --config=jobs/example.yaml \
   --collection-id=COLLECTION_ID --cloud-environment-id=CLOUD_ENVIRONMENT_ID \
   --name="Example Job"

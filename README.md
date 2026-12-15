@@ -66,21 +66,19 @@ Before sending a request, the CLI checks the arguments against the selected prof
 
 ### Profiles and authentication
 
-A profile stores the installation type, endpoints and authentication method. Create your first profile with `datalens setup` or `datalens profiles create`. The first profile becomes active automatically. Use `--endpoint` for the HTTPS UI address and `--api-endpoint` for the API address.
+A profile stores the installation type, endpoints and authentication method. Create your first profile with `datalens setup` or `datalens profiles create`. The first profile becomes active automatically. Use `--endpoint` for the HTTPS UI address and `--api-endpoint` to override the derived API address.
 
 | Installation type | Default UI | Default API | Credentials |
 | --- | --- | --- | --- |
-| `cloud` | `https://datalens.ru` | `https://api.datalens.tech` | Browser sign-in or IAM token, plus an organization ID |
+| `cloud` | `https://datalens.ru` | `https://api.datalens.tech` | IAM token and organization ID |
 | `yateam` | `https://datalens.yandex-team.ru` | `https://api.datalens.yandex.net` | OAuth token |
 | `on-premises` | Supply `--endpoint` | UI address | Bearer token or service account key |
 | `stackland` | Supply `--endpoint` | UI address | Bearer token and organization ID |
 
-For scripts, create the profile with flags. Use `profiles activate` to switch between saved profiles. For a custom UI address, supply the installation type. On-premises and Stackland use that address for RPCs. Custom Cloud and Yandex Team profiles default to the UI address plus `/api` unless you specify `--api-endpoint`. The Cloud OAuth endpoint defaults to `https://auth.yandex.cloud` regardless of the UI address.
+For scripts, create the profile with flags. Use `profiles activate` to switch between saved profiles. For a custom UI address, supply the installation type. On-premises and Stackland use that address for RPCs. Custom Cloud and Yandex Team profiles default to the UI address plus `/api`.
 
 ```sh
-datalens profiles create work --installation-type=cloud --organization=your-organization-id
-datalens profiles create ci --installation-type=cloud --auth-type=manual --organization=your-organization-id
-datalens profiles create via-yc --installation-type=cloud --token-cmd='yc iam create-token' --organization=your-organization-id
+datalens profiles create work --installation-type=cloud --organization=your-organization-id --token-cmd='yc iam create-token'
 datalens profiles activate work
 ```
 
@@ -90,29 +88,19 @@ Each profile uses a single authentication method. Select it with `--auth-type` o
 
 | Authentication method | Availability | How the CLI gets a token |
 | --- | --- | --- |
-| `browser` | Cloud only, default there | Use the saved Cloud session and refresh the IAM token when needed. |
-| `manual` | All installations, default outside Cloud | Read a token supplied by the caller. |
-| `token-command` | All installations | Run the helper specified by `--token-cmd`. Selecting `yc` in setup configures this method. |
+| `browser` | Cloud only, default for `cloud` | Use the saved Cloud session and refresh the IAM token when needed. |
+| `manual` | All installations, default for `yateam`, `on-premises`, and `stackland` | Read a token supplied by the caller. |
+| `token-command` | All installations | Run the helper specified by `--token-cmd`. |
 | `service-account` | On-premises only | Exchange a signed JWT using the configured service account key. |
 
-Supplying `--token-cmd` or the service account flags selects the corresponding method automatically. If you also pass `--auth-type`, it must match those settings.
+The `manual` method uses the first available token source in the following order.
 
-For API calls, only `manual` accepts `--auth-token` or reads token environment variables. In order of precedence, it uses `--auth-token`, `DATALENS_OAUTH_TOKEN` (Yandex Team only), `DATALENS_TOKEN`, then the file named by `DATALENS_TOKEN_PATH`. Other methods ignore these variables and reject `--auth-token`.
+1. `--auth-token`
+2. `DATALENS_OAUTH_TOKEN` (Yandex Team only)
+3. `DATALENS_TOKEN`
+4. The file specified by `DATALENS_TOKEN_PATH`
 
-The CLI saves the method in `authType` in `config.json`. A Cloud profile using the default endpoints looks like this.
-
-```json
-{
-  "installationType": "cloud",
-  "endpoint": "https://datalens.ru",
-  "apiEndpoint": "https://api.datalens.tech",
-  "oauthEndpoint": "https://auth.yandex.cloud",
-  "organizationId": "your-organization-id",
-  "authType": "browser"
-}
-```
-
-A `token-command` profile stores the executable and its arguments in the `tokenCommand` array. A `service-account` profile stores its key settings in `serviceAccount`.
+Other authentication methods ignore these environment variables.
 
 The CLI runs a token command directly without a shell, once per invocation that needs a token. A bare executable name such as `yc` uses `PATH`. When you create a profile with a relative executable path such as `./get-token`, the CLI saves its absolute path. Quote arguments containing spaces inside the command string. To select a specific `yc` profile, use e.g. `--token-cmd='yc iam create-token --profile work-cloud'`. The program must exit successfully and print one token to stdout. In text mode, its stderr reaches your terminal, so you can follow sign-in instructions. With `--format=json`, the CLI suppresses the helper’s stderr to keep its own errors machine-readable. If the helper fails, the request stops. The CLI never saves the returned token.
 
@@ -120,50 +108,35 @@ Use `profiles list` to find a profile with invalid settings. You can delete that
 
 #### Sign in to Yandex Cloud in a browser
 
-Choose **Sign in through a browser** in `datalens setup` to sign in immediately. Alternatively, create a browser profile without opening the browser.
+Browser sign-in is the default authentication method for Cloud profiles.
+
+If you choose **Sign in through a browser** during `datalens setup`,
+the CLI opens your browser after creating the profile.
+
+If you use `datalens profiles create`, the CLI prompts you to sign in
+on your first interactive API request.
+
+The CLI links your profile to the Yandex Cloud account you choose when you first sign in.
+It saves your session and automatically refreshes the IAM token when needed.
+
+These commands work with Cloud profiles that use `browser` authentication.
+
+| Command | What it does |
+| --- | --- |
+| `datalens auth login` | Opens your browser to sign in, even if you already have an active session. |
+| `datalens auth logout` | Clears the local session and keeps the profile linked to your account. |
+| `datalens auth create-token` | Prints a valid IAM token for use in another application, refreshing it if needed. |
+
+If your session expires, the CLI prompts you to sign in again in an interactive terminal.
+For scripts and JSON output, sign in beforehand with the same profile.
 
 ```sh
-datalens profiles create browser --installation-type=cloud --auth-type=browser --organization=your-organization-id
-datalens tenant settings show --profile=browser
+datalens auth login --profile=work
+datalens auth create-token --profile=work --format=json --non-interactive
 ```
 
-`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. On first sign-in, choose a Yandex Cloud account. The CLI saves its IAM subject ID as `subjectId` in the profile. Run `datalens profiles list` to see the saved ID. On later sign-ins, the CLI sends the saved ID to IAM as `yc_sub_hint`. The CLI checks `/oauth/userinfo` after every browser sign-in. If the account differs from the saved ID, sign-in fails and the existing session stays unchanged.
-
-To switch accounts, remove `subjectId` from the profile in `config.json` and run `datalens auth login --profile=browser` to choose again. You can also set `subjectId` to a known IAM account ID or recreate the profile. Changing or removing this field requires a new sign-in.
-
-If a browser session is missing or can no longer be refreshed, press Enter to sign in and continue the original command. The CLI prompts only in text mode when stdin, stdout and stderr are terminals. In CI, with redirected streams, with `--non-interactive` or with `--format=json`, sign in separately in a terminal first. The CLI can refresh an existing session without interaction in all modes.
-
-Sign in on the same computer as the CLI. The browser returns to `127.0.0.1` on a temporary port. If the browser fails to start, open the URL printed in your terminal. Browser sign-in has a separate five-minute allowance by default. An explicit `--timeout` on the original command covers the whole operation. If your organization requires a hardware key, use an IAM token or a compatible token command instead.
-
-#### Get an IAM token for another local application
-
-```sh
-datalens auth login --profile=browser
-datalens auth create-token --profile=browser --format=json --non-interactive
-```
-
-`auth create-token` prints only the IAM token in text mode. JSON output contains `accessToken` and its RFC 3339 expiry, `expiresAt`. Keep this output private. The command uses only the selected Cloud OAuth session. It reuses the saved IAM token when more than a minute remains and refreshes it otherwise. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty. Run `datalens auth login` in a terminal for the same profile.
-
-#### Where Cloud credentials are stored
-
-The CLI saves each browser profile’s IAM and refresh tokens in a separate system keyring entry. It uses Keychain on macOS, Credential Manager on Windows and Secret Service on Linux. Browser profiles in the same configuration directory share one RSA-2048 DPoP key, stored separately. The CLI needs this key for sign-in and refresh. It can reuse a cached IAM token without reading the key.
-
-If the system keyring is unavailable on first sign-in, the CLI warns you and uses encrypted files (`dpop-key.enc` and `session-<hash>.enc`) next to `config.json`. **Keep this directory private.** AES-GCM encryption uses a key derived from the machine ID and OS user ID. Anyone with both identifiers and the files can recover the credentials. Moving the directory can also make credentials inaccessible.
-
-The CLI records its choice in `credentialStorage` in `config.json` (`keyring` or `file`). If an existing keyring becomes unavailable or access is denied, unlock or restore it and retry. The CLI never switches storage automatically after setup.
-
-Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, including its `subjectId`, and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Both operations preserve the shared DPoP key. Neither operation revokes tokens in IAM or changes other token sources.
-
-Set `--oauth-endpoint` to the Cloud OAuth base URL. The CLI appends `/oauth/authorize`, `/oauth/token` and `/oauth/userinfo`. Use only trusted HTTPS endpoints. Changing the API or OAuth endpoint requires a new sign-in. For preproduction, supply all three addresses.
-
-```sh
-datalens profiles create dl-preprod --installation-type=cloud --auth-type=browser \
-  --endpoint=https://preprod.datalens.ru \
-  --api-endpoint=https://api.preprod.datalens.tech \
-  --oauth-endpoint=https://auth-preprod.yandex.cloud \
-  --organization=your-organization-id
-datalens auth login --profile=dl-preprod
-```
+With `--format=json`, `auth create-token` returns `accessToken` and its expiration time, `expiresAt`.
+Keep this output private. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty.
 
 ### Scripting
 
@@ -336,7 +309,7 @@ Neither mode has an overall time limit by default. Set `--timeout` to limit the 
 
 The CLI calls `executeLakehouseJob` with `jobId`, an idempotency key, and any supplied overrides. It checks the operation with `getLakehouseOperation` and reads logs with `readLakehouseJobInstanceLogs`. When retrying a launch, the CLI reuses the same request and idempotency key.
 
-For `execute`, `attach`, and `logs`, authentication and each API request have separate 30-second limits. Interactive browser sign-in has its own five-minute allowance, subject to any explicit `--timeout`. Each request allows up to five retries for temporary failures and five separate retries for HTTP 429. A successful request resets its retry counters. When an HTTP 429 response includes `Retry-After`, the CLI pauses both status checks and log reads for the requested time plus a small random delay. The pause counts toward `--timeout`.
+For `execute`, `attach`, and `logs`, authentication and each API request have separate 30-second limits. Each request allows up to five retries for temporary failures and five separate retries for HTTP 429. A successful request resets its retry counters. When an HTTP 429 response includes `Retry-After`, the CLI pauses both status checks and log reads for the requested time plus a small random delay. The pause counts toward `--timeout`.
 
 If a request keeps timing out, `API_REQUEST_TIMEOUT` names the affected API call. `TIMEOUT` indicates that authentication or the command as a whole timed out.
 

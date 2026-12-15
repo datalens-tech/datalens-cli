@@ -17,21 +17,23 @@ const loginTimeout = 5 * time.Minute
 
 func (a *app) cloudClient(p profileContext) *cloudauth.Client {
 	cloud := cloudauth.New(config.Store{Dir: p.dir}, p.name, p.Profile, a.options.Transport)
-	if cloud != nil {
-		cloud.OpenBrowser = a.options.OpenBrowser
-	}
+	cloud.OpenBrowser = a.options.OpenBrowser
 	return cloud
 }
 
-func requireBrowserProfile(p profileContext) error {
+func (a *app) browserProfile() (profileContext, error) {
+	p, err := a.selectedProfile()
+	if err != nil {
+		return profileContext{}, err
+	}
 	if p.Installation != "cloud" {
-		return &output.Error{Code: "UNSUPPORTED_INSTALLATION", ExitCode: 2,
+		return profileContext{}, &output.Error{Code: "UNSUPPORTED_INSTALLATION", ExitCode: 2,
 			Message: fmt.Sprintf("Select a Cloud profile with --profile. The selected profile uses %s.", p.Installation)}
 	}
 	if p.AuthType != config.AuthBrowser {
-		return usageError("Select a Cloud profile configured with --auth-type=browser.")
+		return profileContext{}, usageError("Select a Cloud profile configured with --auth-type=browser.")
 	}
-	return nil
+	return p, nil
 }
 
 func (a *app) authCommand() *cobra.Command {
@@ -41,10 +43,10 @@ func (a *app) authCommand() *cobra.Command {
 		Long:    "Sign in on this computer and save a Cloud session for the selected profile.",
 		Example: "  datalens auth login --profile=work",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.nonInteractive || a.format != "text" || cmd.Flags().Changed("auth-token") {
-				return usageError("Run 'datalens auth login' in an interactive terminal with text output and without --auth-token.")
+			if a.nonInteractive || a.format != "text" {
+				return usageError("Run 'datalens auth login' in an interactive terminal with text output.")
 			}
-			p, err := a.selectedProfile()
+			p, err := a.browserProfile()
 			if err != nil {
 				return err
 			}
@@ -55,14 +57,8 @@ func (a *app) authCommand() *cobra.Command {
 	auth.AddCommand(login, a.createTokenCommand(), &cobra.Command{
 		Use: "logout", Short: "Remove the local Cloud session", Args: exactArgs(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("auth-token") {
-				return usageError("Omit --auth-token to remove the selected profile's local Cloud session.")
-			}
-			p, err := a.selectedProfile()
+			p, err := a.browserProfile()
 			if err != nil {
-				return err
-			}
-			if err := requireBrowserProfile(p); err != nil {
 				return err
 			}
 			store := config.Store{Dir: p.dir}
@@ -84,9 +80,6 @@ func signInDetails(p profileContext) string {
 }
 
 func (a *app) login(ctx context.Context, p profileContext) error {
-	if err := requireBrowserProfile(p); err != nil {
-		return err
-	}
 	cloud := a.cloudClient(p)
 	if _, err := fmt.Fprint(a.options.Err, signInDetails(p)); err != nil {
 		return err
@@ -103,18 +96,11 @@ func (a *app) createTokenCommand() *cobra.Command {
 		Long:    "Print the cached IAM token or refresh it when needed. Uses only the Cloud browser session. With --format=json, prints accessToken and expiresAt. Keep the output private.",
 		Example: "  datalens auth create-token --profile=work --format=json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("auth-token") {
-				return usageError("Omit --auth-token to obtain a token from the Cloud session.")
-			}
-			p, err := a.selectedProfile()
+			p, err := a.browserProfile()
 			if err != nil {
 				return err
 			}
-			if err := requireBrowserProfile(p); err != nil {
-				return err
-			}
-			cloud := a.cloudClient(p)
-			token, err := a.sessionToken(cmd.Context(), cmd, p, cloud)
+			token, err := a.sessionToken(cmd.Context(), cmd, p)
 			if err != nil {
 				return err
 			}
@@ -123,7 +109,8 @@ func (a *app) createTokenCommand() *cobra.Command {
 	}
 }
 
-func (a *app) sessionToken(ctx context.Context, cmd *cobra.Command, p profileContext, cloud *cloudauth.Client) (cloudauth.AccessToken, error) {
+func (a *app) sessionToken(ctx context.Context, cmd *cobra.Command, p profileContext) (cloudauth.AccessToken, error) {
+	cloud := a.cloudClient(p)
 	token, err := cloud.Token(ctx)
 	var problem *output.Error
 	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" ||

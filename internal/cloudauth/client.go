@@ -29,9 +29,6 @@ type Client struct {
 }
 
 func New(store config.Store, name string, p config.Profile, transport http.RoundTripper) *Client {
-	if p.Installation != "cloud" || p.AuthType != config.AuthBrowser || p.OAuthEndpoint == "" {
-		return nil
-	}
 	return &Client{store: store, name: name, api: p.RPCBaseURL(), issuer: p.OAuthEndpoint, transport: transport, now: time.Now}
 }
 

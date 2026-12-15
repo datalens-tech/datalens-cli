@@ -183,7 +183,7 @@ func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
 		t.Error("unexpected browser")
 		return errors.New("unexpected browser")
 	}
-	for _, args := range [][]string{{"--profile=team"}, {"--profile=custom"}, {"--profile=helper"}, {"--profile=work", "--non-interactive"}, {"--profile=work", "--format=json"}, {"--profile=work", "--auth-token=explicit"}} {
+	for _, args := range [][]string{{"--profile=team"}, {"--profile=custom"}, {"--profile=helper"}, {"--profile=work", "--non-interactive"}, {"--profile=work", "--format=json"}} {
 		res := execute(t.Context(), opts, append([]string{"auth", "login"}, args...)...)
 		if res.code != 2 {
 			t.Fatalf("%v: %v", args, res)
@@ -246,7 +246,6 @@ func TestCloudAuthTypes(t *testing.T) {
 			assertFailure(t, execute(t.Context(), opts, "auth", command, "--profile="+name, "--format=json"), 2, "INVALID_USAGE")
 		}
 	}
-	assertFailure(t, execute(t.Context(), opts, "auth", "create-token", "--profile=browser", "--auth-token=explicit", "--format=json"), 2, "INVALID_USAGE")
 }
 
 func TestBrowserSignInAndCreateToken(t *testing.T) {

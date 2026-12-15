@@ -140,9 +140,8 @@ func TestLakehouseUploadRequirementsAreLimitedToCreateJob(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(test.body)),
 				}, nil
 			})
-			token := "test-token"
 			var err error
-			client := Client{Profile: profile, Transport: transport, token: token}
+			client := testRPCClient(t, profile, transport, "test-token")
 			if test.create {
 				_, err = client.CreateJob(t.Context(), CreateJobRequest{IdempotencyKey: key})
 			} else {
@@ -189,11 +188,7 @@ func TestLakehouseCreateKeepsReadingUploadRequirementsWhileDataArrives(t *testin
 			}()
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: body, ContentLength: -1}, nil
 		})
-		client := Client{
-			Profile:   config.Profile{Installation: "cloud", OrganizationID: "org"},
-			Transport: transport,
-			token:     "test-token",
-		}
+		client := testRPCClient(t, config.Profile{Installation: "cloud", OrganizationID: "org"}, transport, "test-token")
 		_, err := client.CreateJob(ctx, CreateJobRequest{IdempotencyKey: "test-creation-key"})
 		var uploads *UploadsRequired
 		if !errors.As(err, &uploads) || len(uploads.FileUploads) != 1 || uploads.FileUploads[0].SHA256 != "file-hash" {
@@ -212,11 +207,8 @@ func TestLakehouseCreateStalledBadRequestKeepsHTTPError(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := Client{
-		Profile:   config.Profile{Installation: "cloud", OrganizationID: "org", APIEndpoint: server.URL},
-		Transport: server.Client().Transport,
-		token:     "test-token",
-	}
+	profile := config.Profile{Installation: "cloud", OrganizationID: "org", APIEndpoint: server.URL}
+	client := testRPCClient(t, profile, server.Client().Transport, "test-token")
 	_, err := client.CreateJob(ctx, CreateJobRequest{IdempotencyKey: "test-creation-key"})
 	var failure *output.Error
 	if !errors.As(err, &failure) || failure.Code != "API_ERROR" ||

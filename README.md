@@ -97,7 +97,7 @@ Each profile uses a single authentication method. Select it with `--auth-type` o
 
 Supplying `--token-cmd` or the service account flags selects the corresponding method automatically. If you also pass `--auth-type`, it must match those settings.
 
-Only `manual` accepts `--auth-token` or reads token environment variables. In order of precedence, it uses `--auth-token`, `DATALENS_OAUTH_TOKEN` (Yandex Team only), `DATALENS_TOKEN`, then the file named by `DATALENS_TOKEN_PATH`. Other methods ignore these variables and reject `--auth-token` for API calls.
+For API calls, only `manual` accepts `--auth-token` or reads token environment variables. In order of precedence, it uses `--auth-token`, `DATALENS_OAUTH_TOKEN` (Yandex Team only), `DATALENS_TOKEN`, then the file named by `DATALENS_TOKEN_PATH`. Other methods ignore these variables and reject `--auth-token`.
 
 The CLI saves the method in `authType` in `config.json`. A Cloud profile using the default endpoints looks like this.
 
@@ -112,7 +112,7 @@ The CLI saves the method in `authType` in `config.json`. A Cloud profile using t
 }
 ```
 
-A helper profile stores its argument array in `tokenCommand`. A service account profile stores its key settings in `serviceAccount`. If your development build used `"authType": "external"`, change the value to `manual`. Recreate profiles that lack `authType` or use a nested `auth` object.
+A `token-command` profile stores the executable and its arguments in the `tokenCommand` array. A `service-account` profile stores its key settings in `serviceAccount`.
 
 The CLI runs a token command directly without a shell, once per invocation that needs a token. A bare executable name such as `yc` uses `PATH`. When you create a profile with a relative executable path such as `./get-token`, the CLI saves its absolute path. Quote arguments containing spaces inside the command string. To select a specific `yc` profile, use e.g. `--token-cmd='yc iam create-token --profile work-cloud'`. The program must exit successfully and print one token to stdout. In text mode, its stderr reaches your terminal, so you can follow sign-in instructions. With `--format=json`, the CLI suppresses the helper’s stderr to keep its own errors machine-readable. If the helper fails, the request stops. The CLI never saves the returned token.
 
@@ -129,7 +129,7 @@ datalens tenant settings show --profile=browser
 
 `auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. On first sign-in, choose a Yandex Cloud account. The CLI saves its IAM subject ID as `subjectId` in the profile. Run `datalens profiles list` to see the saved ID. On later sign-ins, the CLI sends the saved ID to IAM as `yc_sub_hint`. The CLI checks `/oauth/userinfo` after every browser sign-in. If the account differs from the saved ID, sign-in fails and the existing session stays unchanged.
 
-To switch accounts, remove `subjectId` from the profile in `config.json` and run `datalens auth login --profile=browser` to choose again. You can also set `subjectId` to a known IAM account ID or recreate the profile. Changing or removing this field requires a new sign-in. Sessions created before account binding also require one new sign-in.
+To switch accounts, remove `subjectId` from the profile in `config.json` and run `datalens auth login --profile=browser` to choose again. You can also set `subjectId` to a known IAM account ID or recreate the profile. Changing or removing this field requires a new sign-in.
 
 If a browser session is missing or can no longer be refreshed, press Enter to sign in and continue the original command. The CLI prompts only in text mode when stdin, stdout and stderr are terminals. In CI, with redirected streams, with `--non-interactive` or with `--format=json`, sign in separately in a terminal first. The CLI can refresh an existing session without interaction in all modes.
 
@@ -142,7 +142,7 @@ datalens auth login --profile=browser
 datalens auth create-token --profile=browser --format=json --non-interactive
 ```
 
-`auth create-token` prints only the IAM token in text mode. JSON output contains `accessToken` and its RFC 3339 expiry, `expiresAt`. Keep this output private. The command uses only the selected Cloud OAuth session, ignores token environment variables, and rejects `--auth-token` and token commands. It reuses the saved IAM token when more than a minute remains and refreshes it otherwise. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty. Run `datalens auth login` in a terminal for the same profile.
+`auth create-token` prints only the IAM token in text mode. JSON output contains `accessToken` and its RFC 3339 expiry, `expiresAt`. Keep this output private. The command uses only the selected Cloud OAuth session. It reuses the saved IAM token when more than a minute remains and refreshes it otherwise. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty. Run `datalens auth login` in a terminal for the same profile.
 
 #### Where Cloud credentials are stored
 
@@ -151,8 +151,6 @@ The CLI saves each browser profile’s IAM and refresh tokens in a separate syst
 If the system keyring is unavailable on first sign-in, the CLI warns you and uses encrypted files (`dpop-key.enc` and `session-<hash>.enc`) next to `config.json`. **Keep this directory private.** AES-GCM encryption uses a key derived from the machine ID and OS user ID. Anyone with both identifiers and the files can recover the credentials. Moving the directory can also make credentials inaccessible.
 
 The CLI records its choice in `credentialStorage` in `config.json` (`keyring` or `file`). If an existing keyring becomes unavailable or access is denied, unlock or restore it and retry. The CLI never switches storage automatically after setup.
-
-Use a separate `DATALENS_CONFIG_DIR` to test alongside older builds that reject the new `credentialStorage` field. If you used a development build with plaintext `session-<hash>.json` files, sign in again for each profile. The CLI ignores these files and removes each one after successful sign-in, logout or profile deletion.
 
 Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, including its `subjectId`, and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Both operations preserve the shared DPoP key. Neither operation revokes tokens in IAM or changes other token sources.
 

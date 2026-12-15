@@ -89,13 +89,6 @@ func TestEncryptedFallback(t *testing.T) {
 	t.Cleanup(keyring.MockInit)
 	s := browserStore(t)
 	ctx := t.Context()
-	old := s.legacySessionPath("work")
-	if err := os.WriteFile(old, []byte("unsafe"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := s.ReadSession("work"); err != nil || data != nil {
-		t.Fatal("accepted a legacy plaintext session")
-	}
 	key, file, err := s.EnsureDPoPKey(ctx, testKey)
 	if err != nil || !file {
 		t.Fatalf("no encrypted fallback: %v", err)
@@ -105,16 +98,10 @@ func TestEncryptedFallback(t *testing.T) {
 	if err != nil || doc.CredentialStorage != storageFile {
 		t.Fatal("did not persist file storage")
 	}
-	if _, err := os.Stat(old); err != nil {
-		t.Fatal("removed the old session before sign-in")
-	}
 	session := []byte("access-and-refresh-secret")
 	save := func(Profile) ([]byte, error) { return session, nil }
 	if err := s.UpdateSession(ctx, "work", save); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("left plaintext session on disk")
 	}
 	read := func(account string) []byte {
 		t.Helper()

@@ -297,6 +297,10 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 		Profile:   profile.Profile,
 		LookupEnv: a.options.LookupEnv,
 		Transport: a.options.Transport,
+		CloudToken: func(ctx context.Context) (string, error) {
+			token, err := a.sessionToken(ctx, cmd, profile)
+			return token.Value, err
+		},
 	}
 	if profile.RequiresOrganization() && profile.OrganizationID == "" {
 		client.Profile.OrganizationID = client.LookupEnv("DATALENS_ORG_ID")
@@ -306,13 +310,6 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 	}
 	if a.format == "text" {
 		client.HelperStderr = cmd.ErrOrStderr()
-	}
-	if profile.AuthType == config.AuthBrowser {
-		cloud := a.cloudClient(profile)
-		client.CloudToken = func(ctx context.Context) (string, error) {
-			token, err := a.sessionToken(ctx, cmd, profile, cloud)
-			return token.Value, err
-		}
 	}
 	return api.NewClient(cmd.Context(), client)
 }

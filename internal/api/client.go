@@ -6,10 +6,11 @@ import (
 	"net/http"
 
 	"github.com/datalens-tech/datalens-cli/internal/config"
+	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
 type Client struct {
-	Profile   config.Profile
+	profile   config.Profile
 	Transport http.RoundTripper
 	token     string
 }
@@ -24,14 +25,17 @@ type ClientOptions struct {
 }
 
 func NewClient(ctx context.Context, opts ClientOptions) (Client, error) {
-	profile, err := normalizeRPCProfile(opts.Profile)
+	profile, err := config.NormalizeProfile(opts.Profile)
 	if err != nil {
 		return Client{}, err
+	}
+	if profile.RequiresOrganization() && profile.OrganizationID == "" {
+		return Client{}, &output.Error{Code: "ORGANIZATION_REQUIRED", Message: "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.", ExitCode: 2}
 	}
 	opts.Profile = profile
 	token, err := opts.resolveToken(ctx)
 	if err != nil {
 		return Client{}, err
 	}
-	return Client{Profile: profile, Transport: opts.Transport, token: token}, nil
+	return Client{profile: profile, Transport: opts.Transport, token: token}, nil
 }

@@ -281,7 +281,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		if expected != nil && !reflect.DeepEqual(*expected, doc.Profiles[name]) {
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
-		if doc.Profiles[name].AuthType == AuthBrowser || s.hasSessionFiles(name) {
+		if doc.Profiles[name].AuthType == AuthBrowser {
 			lock, err = s.lockSession(ctx, name)
 			if err != nil {
 				return err

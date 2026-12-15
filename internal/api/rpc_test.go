@@ -70,6 +70,16 @@ func TestResolveToken(t *testing.T) {
 	}
 }
 
+func testRPCClient(t *testing.T, profile config.Profile, transport http.RoundTripper, token string) Client {
+	t.Helper()
+	profile.AuthType = config.AuthManual
+	client, err := NewClient(t.Context(), ClientOptions{Profile: profile, Transport: transport, ExplicitToken: &token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 	for _, test := range []struct{ installation, scheme, org string }{
 		{"cloud", "Bearer", "test-org"},
@@ -102,10 +112,11 @@ func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 			if test.org != "" {
 				missingOrg := p
 				missingOrg.OrganizationID = ""
-				_, err := Client{Transport: srv.Client().Transport, Profile: missingOrg, token: "fake-token"}.Call(t.Context(), "getDetails", json.RawMessage(args))
+				_, err := NewClient(t.Context(), ClientOptions{Profile: missingOrg})
 				requireCode(t, err, "ORGANIZATION_REQUIRED", 2)
 			}
-			res, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(t.Context(), "getDetails", json.RawMessage(args))
+			client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
+			res, err := client.Call(t.Context(), "getDetails", json.RawMessage(args))
 			if err != nil || string(res) != "[9007199254740993]" {
 				t.Fatalf("got %s, %v", res, err)
 			}
@@ -145,7 +156,8 @@ func TestRPCErrorHandling(t *testing.T) {
 			io.WriteString(w, tc.body)
 		}))
 		p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-		_, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(t.Context(), "test", json.RawMessage("{}"))
+		client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
+		_, err := client.Call(t.Context(), "test", json.RawMessage("{}"))
 		srv.Close()
 		requireCode(t, err, tc.code, tc.exit)
 		if strings.Contains(err.Error(), "server-only-detail") {
@@ -166,9 +178,10 @@ func TestRPCCancelDuringResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
+	client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
 	done := make(chan error, 1)
 	go func() {
-		_, err := Client{Transport: srv.Client().Transport, Profile: p, token: "fake-token"}.Call(ctx, "test", json.RawMessage("{}"))
+		_, err := client.Call(ctx, "test", json.RawMessage("{}"))
 		done <- err
 	}()
 	select {
@@ -196,8 +209,8 @@ func TestRPCCancelAtResponseEOF(t *testing.T) {
 	transport := exchangeTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 	})
-	profile := config.Profile{Installation: "yateam", AuthType: config.AuthManual}
-	result, err := Client{Transport: transport, Profile: profile, token: "fake-token"}.Call(ctx, "test", json.RawMessage("{}"))
+	client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
+	result, err := client.Call(ctx, "test", json.RawMessage("{}"))
 	if result != nil || !errors.Is(err, cause) {
 		t.Fatalf("got %s, %v; want cancellation cause %v", result, err, cause)
 	}

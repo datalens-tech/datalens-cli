@@ -16,22 +16,6 @@ func sessionAccount(name string) string {
 	return fmt.Sprintf("session-%x", sha256.Sum256([]byte(name)))
 }
 
-// Development builds stored plaintext sessions here. Never read them.
-func (s Store) legacySessionPath(name string) string {
-	return filepath.Join(s.Dir, sessionAccount(name)+".json")
-}
-
-// After a manual profile edit, the lock may be the only trace of a keyring session.
-func (s Store) hasSessionFiles(name string) bool {
-	base := filepath.Join(s.Dir, sessionAccount(name))
-	for _, suffix := range []string{".lock", ".enc", ".json"} {
-		if _, err := os.Lstat(base + suffix); !errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-	}
-	return false
-}
-
 // Refresh token rotation requires locking across the read, IAM request and write.
 func (s Store) lockSession(ctx context.Context, name string) (*os.File, error) {
 	return s.lockCredential(ctx, sessionAccount(name))
@@ -144,7 +128,7 @@ func (s Store) writeSession(ctx context.Context, name, storage string, data []by
 	if err := c.set(ctx, sessionAccount(name), data); err != nil {
 		return storageError(err)
 	}
-	return removePrivateFile(s.legacySessionPath(name))
+	return nil
 }
 
 func (s Store) DeleteSession(ctx context.Context, name string) error {
@@ -165,10 +149,7 @@ func (s Store) removeSession(name, storage string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.remove(sessionAccount(name)); err != nil {
-		return err
-	}
-	return removePrivateFile(s.legacySessionPath(name))
+	return c.remove(sessionAccount(name))
 }
 
 func removePrivateFile(path string) error {

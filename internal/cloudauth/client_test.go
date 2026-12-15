@@ -190,9 +190,6 @@ func TestLoginAndRefresh(t *testing.T) {
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if files, err := filepath.Glob(filepath.Join(c.store.Dir, "session-*.json")); err != nil || len(files) != 0 {
-		t.Fatal("unexpected plaintext session")
-	}
 	key, err := c.store.ReadDPoPKey()
 	if err != nil || len(key) == 0 || len(key) > 2560 {
 		t.Fatal("missing or oversized keyring entry")

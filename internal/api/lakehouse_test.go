@@ -19,7 +19,7 @@ import (
 const gatewayUploadDetail = "type.googleapis.com/yandex.cloud.priv.lakehouse.platform.v1.jobs.FileUploadsRequired"
 
 func TestLakehouseOperationSanitizesErrorMessage(t *testing.T) {
-	client := Client{Token: "sensitive-token"}
+	client := LakehouseClient{Client: Client{Token: "sensitive-token"}}
 	for _, tc := range []struct{ message, want string }{
 		{"Bearer sensitive-token", ""},
 		{"Job   failed", "Job failed"},
@@ -33,7 +33,8 @@ func TestLakehouseOperationSanitizesErrorMessage(t *testing.T) {
 }
 
 func TestLakehouseOperationReadsMixedCaseFields(t *testing.T) {
-	operation, err := Client{Token: "test-token"}.decodeJobOperation(json.RawMessage(`{
+	client := LakehouseClient{Client: Client{Token: "test-token"}}
+	operation, err := client.decodeJobOperation(json.RawMessage(`{
 		"ID": "operation",
 		"Done": true,
 		"Metadata": {"metadata": {"id": "job-instance"}},
@@ -141,7 +142,7 @@ func TestLakehouseUploadRequirementsAreLimitedToCreateJob(t *testing.T) {
 				}, nil
 			})
 			var err error
-			client := testRPCClient(t, profile, transport, "test-token")
+			client := LakehouseClient{Client: testRPCClient(t, profile, transport, "test-token")}
 			if test.create {
 				_, err = client.CreateJob(t.Context(), CreateJobRequest{IdempotencyKey: key})
 			} else {
@@ -188,7 +189,8 @@ func TestLakehouseCreateKeepsReadingUploadRequirementsWhileDataArrives(t *testin
 			}()
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: body, ContentLength: -1}, nil
 		})
-		client := testRPCClient(t, config.Profile{Installation: "cloud", OrganizationID: "org"}, transport, "test-token")
+		profile := config.Profile{Installation: "cloud", OrganizationID: "org"}
+		client := LakehouseClient{Client: testRPCClient(t, profile, transport, "test-token")}
 		_, err := client.CreateJob(ctx, CreateJobRequest{IdempotencyKey: "test-creation-key"})
 		var uploads *UploadsRequired
 		if !errors.As(err, &uploads) || len(uploads.FileUploads) != 1 || uploads.FileUploads[0].SHA256 != "file-hash" {
@@ -208,7 +210,7 @@ func TestLakehouseCreateStalledBadRequestKeepsHTTPError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	profile := config.Profile{Installation: "cloud", OrganizationID: "org", APIEndpoint: server.URL}
-	client := testRPCClient(t, profile, server.Client().Transport, "test-token")
+	client := LakehouseClient{Client: testRPCClient(t, profile, server.Client().Transport, "test-token")}
 	_, err := client.CreateJob(ctx, CreateJobRequest{IdempotencyKey: "test-creation-key"})
 	var failure *output.Error
 	if !errors.As(err, &failure) || failure.Code != "API_ERROR" ||

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/datalens-tech/datalens-cli/internal/api"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse/jobs"
 	"github.com/datalens-tech/datalens-cli/internal/cli/lakehouse/jobs/jobinstance"
@@ -27,7 +28,7 @@ func (a *app) lakehouseSession(cmd *cobra.Command) (lakehouse.Session, error) {
 	}
 	return lakehouse.Session{
 		ProfileName: profile.name,
-		Client:      client,
+		Client:      api.LakehouseClient{Client: client},
 		Output:      &a.writer,
 	}, nil
 }

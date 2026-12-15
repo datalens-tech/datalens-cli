@@ -8,7 +8,7 @@ import (
 
 type Session struct {
 	ProfileName string
-	Client      api.Client
+	Client      api.LakehouseClient
 	Output      *output.Writer
 }
 

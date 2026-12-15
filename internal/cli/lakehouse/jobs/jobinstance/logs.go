@@ -99,7 +99,7 @@ func printAvailableLogs(
 type logReader struct {
 	polling            *jobs.Polling
 	profile            string
-	client             api.Client
+	client             api.LakehouseClient
 	instanceID         string
 	offset             int64
 	finished           bool

@@ -30,7 +30,7 @@ func ParseJobLogOffset(value string) (int64, error) {
 	return int64(offset), err
 }
 
-func (client Client) ReadJobInstanceLogs(
+func (client LakehouseClient) ReadJobInstanceLogs(
 	ctx context.Context,
 	id string,
 	offset int64,

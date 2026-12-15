@@ -40,7 +40,7 @@ func ShouldReportProgress(operation api.JobOperation, format string) bool {
 
 func WaitForCompletion(
 	ctx context.Context,
-	client api.Client,
+	client api.LakehouseClient,
 	operation api.JobOperation,
 ) (api.JobOperation, error) {
 	if strings.TrimSpace(operation.ID) == "" {
@@ -56,7 +56,7 @@ func WaitForCompletion(
 
 func (p *Polling) PollOperation(
 	ctx context.Context,
-	client api.Client,
+	client api.LakehouseClient,
 	operationID string,
 	shouldContinue func(api.JobOperation) bool,
 ) (api.JobOperation, error) {

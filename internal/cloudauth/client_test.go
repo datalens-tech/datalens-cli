@@ -100,7 +100,6 @@ func verifyProof(t *testing.T, req *http.Request, jkt string, now time.Time) str
 		t.Fatal("unexpected proof claims")
 	}
 	n := header.JWK["n"]
-	// Independent canonical serialization, including the IAM-specific SHA-512.
 	sum := sha512.Sum512([]byte(`{"e":"AQAB","kty":"RSA","n":"` + n + `"}`))
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != jkt {
 		t.Fatal("authorization and token keys differ")
@@ -408,8 +407,7 @@ func TestProfilesShareKeyButNotSessions(t *testing.T) {
 		t.Fatal("logout affected another profile")
 	}
 
-	// Simulate keyring reset followed by another sign-in. A stale session
-	// must never send a refresh token with the replacement key.
+	// Restore a stale session after the shared key has been replaced.
 	keyring.MockInit()
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)

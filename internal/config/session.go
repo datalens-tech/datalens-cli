@@ -21,8 +21,7 @@ func (s Store) legacySessionPath(name string) string {
 	return filepath.Join(s.Dir, sessionAccount(name)+".json")
 }
 
-// A profile edited by hand may no longer use browser authentication.
-// Even keyring-backed sessions leave their per-profile lock on disk.
+// After a manual profile edit, the lock may be the only trace of a keyring session.
 func (s Store) hasSessionFiles(name string) bool {
 	base := filepath.Join(s.Dir, sessionAccount(name))
 	for _, suffix := range []string{".lock", ".enc", ".json"} {
@@ -33,8 +32,7 @@ func (s Store) hasSessionFiles(name string) bool {
 	return false
 }
 
-// Use a separate lock per profile. A refresh can rotate the refresh token, so
-// the lock must cover the read, network request and atomic replacement.
+// Refresh token rotation requires locking across the read, IAM request and write.
 func (s Store) lockSession(ctx context.Context, name string) (*os.File, error) {
 	return s.lockCredential(ctx, sessionAccount(name))
 }
@@ -77,8 +75,7 @@ func (s Store) ReadSession(name string) ([]byte, error) {
 	return s.readCredential(sessionAccount(name))
 }
 
-// UpdateSession runs update with the current profile under the session lock.
-// Returning nil leaves the saved session unchanged.
+// UpdateSession keeps the saved session if update returns nil data.
 func (s Store) UpdateSession(ctx context.Context, name string, update func(Profile) ([]byte, error)) error {
 	lock, err := s.lockSession(ctx, name)
 	if err != nil {
@@ -100,16 +97,14 @@ func (s Store) UpdateSession(ctx context.Context, name string, update func(Profi
 	if err != nil || data == nil {
 		return err
 	}
-	// A successful refresh can invalidate the previous token. Finish the
-	// replacement under the lock even if cancellation arrived during rotation.
+	// IAM may have invalidated the old refresh token before cancellation.
 	if err := s.writeSession(context.WithoutCancel(ctx), name, doc.CredentialStorage, data); err != nil {
 		return err
 	}
 	return context.Cause(ctx)
 }
 
-// SaveLogin checks the profile again after the browser round trip. Keep the
-// session locked until the account binding is visible to other commands.
+// SaveLogin holds the session lock until other commands can see the account binding.
 func (s Store) SaveLogin(ctx context.Context, name string, expected Profile, subjectID string, data []byte) error {
 	lock, err := s.lockSession(ctx, name)
 	if err != nil {

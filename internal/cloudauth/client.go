@@ -127,7 +127,6 @@ func (c Client) read() (session, error) {
 	return s, nil
 }
 
-// AccessToken is the only part of a session that callers may export.
 type AccessToken struct {
 	Value     string    `json:"accessToken"`
 	ExpiresAt time.Time `json:"expiresAt"`

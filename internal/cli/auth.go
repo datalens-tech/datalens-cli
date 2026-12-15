@@ -130,7 +130,6 @@ func (a *app) sessionToken(ctx context.Context, cmd *cobra.Command, p profileCon
 		a.nonInteractive || a.format != "text" || !a.options.OutputsAreTerminals || a.inCI() {
 		return token, err
 	}
-	// No request has been sent to DataLens. Never retry a failed RPC.
 	err = a.withExtraTime(cmd, loginTimeout, func(parent context.Context) error {
 		signIn, cancel := context.WithTimeout(parent, loginTimeout)
 		defer cancel()

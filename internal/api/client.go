@@ -23,7 +23,6 @@ type ClientOptions struct {
 	CloudToken    func(context.Context) (string, error)
 }
 
-// NewClient resolves one credential for the lifetime of a command.
 func NewClient(ctx context.Context, opts ClientOptions) (Client, error) {
 	profile, err := normalizeRPCProfile(opts.Profile)
 	if err != nil {

@@ -23,8 +23,6 @@ const (
 	dpopAccount    = "dpop-key"
 )
 
-// Scope the key and all sessions to the same configuration directory, even
-// when two installations use the same profile names.
 type credentials struct {
 	dir, service string
 	storage      string
@@ -41,8 +39,7 @@ func (s Store) credentials(storage string) (credentials, error) {
 	return credentials{dir: dir, service: fmt.Sprintf("datalens-cli-%x", sha256.Sum256([]byte(dir))), storage: storage}, nil
 }
 
-// Only a missing system provider warrants automatic fallback. A denied or
-// cancelled unlock and an oversized item must never change storage.
+// A locked keyring or a cancelled prompt must never trigger file fallback.
 func unavailable(err error) bool {
 	return errors.Is(err, keyring.ErrUnsupportedPlatform) || errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, exec.ErrNotFound) || platformUnavailable(err)
@@ -100,8 +97,7 @@ func (c credentials) set(ctx context.Context, account string, data []byte) error
 		if err := keyring.Set(c.service, account, value); err != nil {
 			return err
 		}
-		// A successful provider command alone does not guarantee persistence.
-		// Verify the entry before using a new key or retiring a legacy session.
+		// A provider can report success without saving the entry.
 		saved, err := keyring.Get(c.service, account)
 		if err != nil || saved != value {
 			return failure("CONFIG_IO", "Cannot verify the saved Cloud credential. Check your system keyring and retry.")
@@ -135,8 +131,7 @@ func (c credentials) remove(account string) error {
 	return nil
 }
 
-// This fallback only protects copied files. Anyone with the machine ID and
-// user ID can derive the same key. Keep owner-only permissions as well.
+// Anyone with the machine ID and user ID can derive this key. Keep files owner-only.
 func fileCipher() (cipher.AEAD, error) {
 	id, err := machineid.ID()
 	if err != nil || strings.TrimSpace(id) == "" || id == "uninitialized" {
@@ -174,8 +169,7 @@ func (s Store) ReadDPoPKey() ([]byte, error) {
 	return s.readCredential(dpopAccount)
 }
 
-// EnsureDPoPKey serializes first sign-ins across profiles. Only sign-in may
-// generate a key. Refresh must never silently replace a lost key.
+// Only sign-in may generate a key. Refresh must fail if the original key is missing.
 func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error)) ([]byte, bool, error) {
 	lock, err := s.lockCredential(ctx, dpopAccount)
 	if err != nil {

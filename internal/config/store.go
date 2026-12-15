@@ -108,7 +108,6 @@ func (s Store) directory() (string, error) {
 	return filepath.Clean(s.Dir), nil
 }
 
-// readPrivateFile returns nil for a missing file and rejects unsafe paths.
 func readPrivateFile(path, label string) ([]byte, error) {
 	info, err := inspect(path, false)
 	if errors.Is(err, os.ErrNotExist) {
@@ -282,7 +281,6 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		if expected != nil && !reflect.DeepEqual(*expected, doc.Profiles[name]) {
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
-		// Keep a concurrent sign-in from restoring credentials during deletion.
 		if doc.Profiles[name].AuthType == AuthBrowser || s.hasSessionFiles(name) {
 			lock, err = s.lockSession(ctx, name)
 			if err != nil {

@@ -100,7 +100,7 @@ func (a *app) createTokenCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			token, err := a.sessionToken(cmd.Context(), cmd, p)
+			token, err := a.sessionToken(cmd, p)
 			if err != nil {
 				return err
 			}
@@ -109,9 +109,9 @@ func (a *app) createTokenCommand() *cobra.Command {
 	}
 }
 
-func (a *app) sessionToken(ctx context.Context, cmd *cobra.Command, p profileContext) (cloudauth.AccessToken, error) {
+func (a *app) sessionToken(cmd *cobra.Command, p profileContext) (cloudauth.AccessToken, error) {
 	cloud := a.cloudClient(p)
-	token, err := cloud.Token(ctx)
+	token, err := cloud.Token(cmd.Context())
 	var problem *output.Error
 	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" ||
 		a.nonInteractive || a.format != "text" || !a.options.OutputsAreTerminals || a.inCI() {

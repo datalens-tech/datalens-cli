@@ -19,7 +19,7 @@ import (
 const gatewayUploadDetail = "type.googleapis.com/yandex.cloud.priv.lakehouse.platform.v1.jobs.FileUploadsRequired"
 
 func TestLakehouseOperationSanitizesErrorMessage(t *testing.T) {
-	client := Client{token: "sensitive-token"}
+	client := Client{Token: "sensitive-token"}
 	for _, tc := range []struct{ message, want string }{
 		{"Bearer sensitive-token", ""},
 		{"Job   failed", "Job failed"},
@@ -33,7 +33,7 @@ func TestLakehouseOperationSanitizesErrorMessage(t *testing.T) {
 }
 
 func TestLakehouseOperationReadsMixedCaseFields(t *testing.T) {
-	operation, err := Client{token: "test-token"}.decodeJobOperation(json.RawMessage(`{
+	operation, err := Client{Token: "test-token"}.decodeJobOperation(json.RawMessage(`{
 		"ID": "operation",
 		"Done": true,
 		"Metadata": {"metadata": {"id": "job-instance"}},

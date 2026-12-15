@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,67 +15,13 @@ import (
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
-func TestResolveToken(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(path, []byte("from-file\r\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"DATALENS_TOKEN": "from-env", "DATALENS_TOKEN_PATH": path}
-	lookup := func(name string) string { return env[name] }
-	profile := config.Profile{Installation: "yateam", AuthType: config.AuthManual}
-	explicit := "from-flag"
-	check := func(flag *string, want string) {
-		t.Helper()
-		got, err := ClientOptions{ExplicitToken: flag, Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-		if err != nil || got != want {
-			t.Fatalf("got %q, %v; want %q", got, err, want)
-		}
-	}
-	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
-	check(&explicit, "from-flag")
-	check(nil, "from-oauth")
-	explicit = ""
-	_, err := ClientOptions{ExplicitToken: &explicit, Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	env["DATALENS_OAUTH_TOKEN"] = "invalid token"
-	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	delete(env, "DATALENS_OAUTH_TOKEN")
-	check(nil, "from-env")
-	delete(env, "DATALENS_TOKEN")
-	check(nil, "from-file")
-	if err := os.WriteFile(path, []byte("first\nsecond\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	env["DATALENS_TOKEN_PATH"] = filepath.Dir(path)
-	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-	requireCode(t, err, "AUTH_TOKEN_FILE_INVALID", 2)
-	delete(env, "DATALENS_TOKEN_PATH")
-	_, err = ClientOptions{Profile: profile, LookupEnv: lookup}.resolveToken(t.Context())
-	requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
-	if !strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
-		t.Fatal("missing YaTeam token hint")
-	}
-	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
-	for _, installation := range []string{"cloud", "on-premises", "stackland"} {
-		_, err := ClientOptions{Profile: config.Profile{Installation: installation, AuthType: config.AuthManual}, LookupEnv: lookup}.resolveToken(t.Context())
-		requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
-		if strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
-			t.Errorf("unexpected YaTeam token hint for %s", installation)
-		}
-	}
-}
-
 func testRPCClient(t *testing.T, profile config.Profile, transport http.RoundTripper, token string) Client {
 	t.Helper()
-	profile.AuthType = config.AuthManual
-	client, err := NewClient(t.Context(), ClientOptions{Profile: profile, Transport: transport, ExplicitToken: &token})
+	profile, err := config.NormalizeProfile(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client
+	return Client{Profile: profile, Transport: transport, Token: token}
 }
 
 func TestRPCInstallationHeadersAndPayload(t *testing.T) {
@@ -109,12 +53,6 @@ func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := config.Profile{Installation: test.installation, APIEndpoint: srv.URL + "/custom/api/", Endpoint: srv.URL, OrganizationID: test.org}
-			if test.org != "" {
-				missingOrg := p
-				missingOrg.OrganizationID = ""
-				_, err := NewClient(t.Context(), ClientOptions{Profile: missingOrg})
-				requireCode(t, err, "ORGANIZATION_REQUIRED", 2)
-			}
 			client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
 			res, err := client.Call(t.Context(), "getDetails", json.RawMessage(args))
 			if err != nil || string(res) != "[9007199254740993]" {

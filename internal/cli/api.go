@@ -293,23 +293,23 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 }
 
 func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client, error) {
-	client := api.ClientOptions{
-		Profile:   profile.Profile,
-		LookupEnv: a.options.LookupEnv,
-		Transport: a.options.Transport,
-		CloudToken: func(ctx context.Context) (string, error) {
-			token, err := a.sessionToken(ctx, cmd, profile)
-			return token.Value, err
-		},
-	}
 	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		client.Profile.OrganizationID = client.LookupEnv("DATALENS_ORG_ID")
+		org, err := config.NormalizeOrganizationID(a.options.LookupEnv("DATALENS_ORG_ID"))
+		if err != nil {
+			return api.Client{}, err
+		}
+		if org == "" {
+			return api.Client{}, &output.Error{Code: "ORGANIZATION_REQUIRED", Message: "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.", ExitCode: 2}
+		}
+		profile.OrganizationID = org
 	}
-	if cmd.Flags().Changed("auth-token") {
-		client.ExplicitToken = &a.authToken
+	token, err := a.resolveToken(cmd, profile)
+	if err != nil {
+		return api.Client{}, err
 	}
-	if a.format == "text" {
-		client.HelperStderr = cmd.ErrOrStderr()
-	}
-	return api.NewClient(cmd.Context(), client)
+	return api.Client{
+		Profile:   profile.Profile,
+		Transport: a.options.Transport,
+		Token:     token,
+	}, nil
 }

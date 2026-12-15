@@ -227,7 +227,7 @@ func TestProfileRequiredBeforeFirstRequest(t *testing.T) {
 
 func TestFirstRequestWithCloudProfile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
-	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir, "DATALENS_TOKEN": "test-token", "DATALENS_ORG_ID": "org"})
+	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir, "DATALENS_TOKEN": "test-token", "DATALENS_ORG_ID": " org "})
 	createCloudProfile(t, options)
 	const payload = `{"tenantId":"demo","settings":{"limit":9007199254740993}}`
 	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

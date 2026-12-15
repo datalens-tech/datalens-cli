@@ -91,6 +91,13 @@ func validateTokenArgument(arg string) error {
 	return nil
 }
 
+func NormalizeOrganizationID(id string) (string, error) {
+	if strings.ContainsFunc(id, func(r rune) bool { return r < 32 || r == 127 }) {
+		return "", failure("PROFILE_INVALID", "Profile settings must not contain control characters.")
+	}
+	return strings.TrimSpace(id), nil
+}
+
 func NormalizeProfile(p Profile) (Profile, error) {
 	if p.TokenCommand != nil && (len(p.TokenCommand) == 0 || strings.TrimSpace(p.TokenCommand[0]) == "") {
 		return Profile{}, failure("PROFILE_INVALID", "The token command requires an executable.")
@@ -100,13 +107,14 @@ func NormalizeProfile(p Profile) (Profile, error) {
 			return Profile{}, err
 		}
 	}
-	if strings.ContainsFunc(p.OrganizationID, func(r rune) bool { return r < 32 || r == 127 }) {
-		return Profile{}, failure("PROFILE_INVALID", "Profile settings must not contain control characters.")
+	org, err := NormalizeOrganizationID(p.OrganizationID)
+	if err != nil {
+		return Profile{}, err
 	}
 	p.Installation = strings.TrimSpace(p.Installation)
 	p.Endpoint = strings.TrimSpace(p.Endpoint)
 	p.APIEndpoint = strings.TrimSpace(p.APIEndpoint)
-	p.OrganizationID = strings.TrimSpace(p.OrganizationID)
+	p.OrganizationID = org
 
 	switch p.Installation {
 	case "", "cloud", "yateam", "on-premises", "stackland":

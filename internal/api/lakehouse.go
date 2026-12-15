@@ -166,9 +166,9 @@ func (client Client) callCreateJob(
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusBadRequest {
-		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, client.token)
+		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, client.Token)
 	}
-	return readRPCResponse(ctx, response, cancelRequest, client.token)
+	return readRPCResponse(ctx, response, cancelRequest, client.Token)
 }
 
 func readCreateJobBadRequest(
@@ -626,7 +626,7 @@ func (client Client) requestOperation(
 func (client Client) decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
 	operation, err := parseJobOperation(raw)
 	if operation.Error != nil {
-		operation.Error.Message = safeErrorMessage(operation.Error.Message, client.token)
+		operation.Error.Message = safeErrorMessage(operation.Error.Message, client.Token)
 	}
 	if err != nil {
 		return operation, invalidLakehouseResponse(action)

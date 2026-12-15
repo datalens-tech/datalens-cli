@@ -46,14 +46,14 @@ func (client Client) Call(ctx context.Context, action string, args json.RawMessa
 		return nil, err
 	}
 	defer response.Body.Close()
-	return readRPCResponse(ctx, response, cancelRequest, client.token)
+	return readRPCResponse(ctx, response, cancelRequest, client.Token)
 }
 
 func (client Client) newRPCRequest(ctx context.Context, action string, args json.RawMessage) (*http.Request, error) {
 	if err := ValidateRPC(action, args); err != nil {
 		return nil, err
 	}
-	profile := client.profile
+	profile := client.Profile
 	target := profile.RPCBaseURL() + "/rpc/" + action
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(args))
 	if err != nil {
@@ -62,15 +62,11 @@ func (client Client) newRPCRequest(ctx context.Context, action string, args json
 	if profile.RequiresOrganization() {
 		req.Header.Set("x-dl-org-id", profile.OrganizationID)
 	}
-	token, err := validateToken(client.token)
-	if err != nil {
-		return nil, err
-	}
 	scheme := "Bearer"
 	if profile.Installation == "yateam" {
 		scheme = "OAuth"
 	}
-	req.Header.Set("Authorization", scheme+" "+token)
+	req.Header.Set("Authorization", scheme+" "+client.Token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-dl-api-version", buildinfo.APIVersion)

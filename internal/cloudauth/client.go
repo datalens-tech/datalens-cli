@@ -93,12 +93,12 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if s.Refresh == "" {
 		return failure("Cloud IAM did not issue a refresh token. Check organization key policies, offline access and refresh token quotas, or use a ready IAM token.")
 	}
-	s.SubjectID = profile.SubjectID
-	if s.SubjectID == "" {
-		s.SubjectID, err = c.userInfo(ctx, s.Access)
-		if err != nil {
-			return err
-		}
+	s.SubjectID, err = c.userInfo(ctx, s.Access)
+	if err != nil {
+		return err
+	}
+	if profile.SubjectID != "" && s.SubjectID != profile.SubjectID {
+		return failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
 	}
 	encoded, err := json.Marshal(s)
 	if err != nil {
@@ -219,7 +219,6 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 	return nil
 }
 
-// Look up the selected account when the profile has no saved subject yet.
 func (c Client) userInfo(ctx context.Context, access string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.issuer+"/oauth/userinfo", nil)
 	if err != nil {

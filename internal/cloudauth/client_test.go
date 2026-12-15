@@ -430,7 +430,7 @@ func TestProfilesShareKeyButNotSessions(t *testing.T) {
 	}
 }
 
-func TestLoginReusesSavedSubject(t *testing.T) {
+func TestLoginVerifiesSavedSubject(t *testing.T) {
 	c := testClient(t)
 	ctx := t.Context()
 	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -446,9 +446,6 @@ func TestLoginReusesSavedSubject(t *testing.T) {
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.store.DeleteSession(ctx, c.name); err != nil {
-		t.Fatal(err)
-	}
 	open := c.OpenBrowser
 	c.OpenBrowser = func(ctx context.Context, address string) error {
 		u, err := url.Parse(address)
@@ -460,12 +457,31 @@ func TestLoginReusesSavedSubject(t *testing.T) {
 		}
 		return open(ctx, address)
 	}
+	userInfo := `{"sub":"account-2"}`
 	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/oauth/token" {
-			t.Fatal("unexpected IAM request on repeat sign-in", r.URL.Path)
+		switch r.URL.Path {
+		case "/oauth/token":
+			return response(200, `{"access_token":"second","refresh_token":"new-refresh","expires_in":3600}`), nil
+		case "/oauth/userinfo":
+			if r.Header.Get("Authorization") != "Bearer second" {
+				t.Fatal("expected verification of the new access token")
+			}
+			return response(200, userInfo), nil
 		}
-		return response(200, `{"access_token":"second","refresh_token":"refresh","expires_in":3600}`), nil
+		t.Fatal("unexpected IAM request on repeat sign-in", r.URL.Path)
+		return nil, nil
 	})
+	var problem *output.Error
+	if err := c.Login(ctx, io.Discard); !errors.As(err, &problem) || problem.Code != "AUTH_CLOUD_FAILED" {
+		t.Fatalf("expected account mismatch, got %v", err)
+	}
+	if s, err := c.read(); err != nil || s.Access != "first" || s.Refresh != "refresh" || s.SubjectID != "account-1" {
+		t.Fatal("account mismatch replaced the existing session")
+	}
+	if err := c.store.DeleteSession(ctx, c.name); err != nil {
+		t.Fatal(err)
+	}
+	userInfo = `{"sub":"account-1"}`
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}

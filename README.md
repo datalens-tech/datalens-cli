@@ -127,7 +127,7 @@ datalens profiles create browser --installation-type=cloud --auth-type=browser -
 datalens tenant settings show --profile=browser
 ```
 
-`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. On first sign-in, choose a Yandex Cloud account. The CLI saves its IAM subject ID as `subjectId` in the profile. Run `datalens profiles list` to see the saved ID. Later sign-ins send the saved ID to IAM as `yc_sub_hint` and skip the `/oauth/userinfo` lookup. The CLI relies on IAM to select the account.
+`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. On first sign-in, choose a Yandex Cloud account. The CLI saves its IAM subject ID as `subjectId` in the profile. Run `datalens profiles list` to see the saved ID. On later sign-ins, the CLI sends the saved ID to IAM as `yc_sub_hint`. The CLI checks `/oauth/userinfo` after every browser sign-in. If the account differs from the saved ID, sign-in fails and the existing session stays unchanged.
 
 To switch accounts, remove `subjectId` from the profile in `config.json` and run `datalens auth login --profile=browser` to choose again. You can also set `subjectId` to a known IAM account ID or recreate the profile. Changing or removing this field requires a new sign-in. Sessions created before account binding also require one new sign-in.
 

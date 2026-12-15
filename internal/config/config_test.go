@@ -701,3 +701,14 @@ func TestAuthenticationDefaults(t *testing.T) {
 		requireCode(t, err, "PROFILE_INVALID")
 	}
 }
+
+func TestSubjectIDRequiresCloudBrowserProfile(t *testing.T) {
+	for _, p := range []Profile{
+		{Installation: "cloud", AuthType: AuthManual, SubjectID: "account-1"},
+		{Installation: "yateam", SubjectID: "account-1"},
+		{Installation: "cloud", AuthType: AuthBrowser, SubjectID: "account\n1"},
+	} {
+		_, err := NormalizeProfile(p)
+		requireCode(t, err, "PROFILE_INVALID")
+	}
+}

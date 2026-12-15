@@ -156,3 +156,27 @@ func TestEncryptedFallback(t *testing.T) {
 		t.Fatal("deleting the profile removed the shared key")
 	}
 }
+
+func TestSaveLoginChecksOriginalProfile(t *testing.T) {
+	s := browserStore(t)
+	ctx := t.Context()
+	if _, _, err := s.EnsureDPoPKey(ctx, testKey); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := doc.Profiles["work"].Profile
+	if err := s.SaveLogin(ctx, "work", original, "first", []byte("first-session")); err != nil {
+		t.Fatal(err)
+	}
+	// A second browser started before the first sign-in finished.
+	requireCode(t, s.SaveLogin(ctx, "work", original, "second", []byte("second-session")), "PROFILE_CHANGED")
+	if got, err := s.ReadSession("work"); err != nil || string(got) != "first-session" {
+		t.Fatal("late sign-in replaced the first session")
+	}
+	if got, err := s.Load(); err != nil || got.Profiles["work"].SubjectID != "first" {
+		t.Fatal("late sign-in replaced the account")
+	}
+}

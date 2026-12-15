@@ -35,6 +35,7 @@ type Profile struct {
 	Endpoint       string          `json:"endpoint"`
 	APIEndpoint    string          `json:"apiEndpoint,omitempty"`
 	OrganizationID string          `json:"organizationId,omitempty"`
+	SubjectID      string          `json:"subjectId,omitempty"`
 	OAuthEndpoint  string          `json:"oauthEndpoint,omitempty"`
 	AuthType       string          `json:"authType"`
 	TokenCommand   []string        `json:"tokenCommand,omitempty"`
@@ -77,6 +78,10 @@ var profileName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 func ValidProfileName(name string) bool {
 	return profileName.MatchString(name) && name != "." && name != ".."
+}
+
+func ValidSubjectID(id string) bool {
+	return id != "" && len(id) <= 255 && !strings.ContainsFunc(id, func(r rune) bool { return r < '!' || r > '~' })
 }
 
 func validateTokenArgument(arg string) error {
@@ -186,6 +191,9 @@ func NormalizeProfile(p Profile) (Profile, error) {
 	case AuthTokenCommand, AuthManual, AuthServiceAccount:
 	default:
 		return Profile{}, failure("PROFILE_INVALID", "Use browser, manual, token-command, or service-account for --auth-type.")
+	}
+	if p.SubjectID != "" && (p.AuthType != AuthBrowser || !ValidSubjectID(p.SubjectID)) {
+		return Profile{}, failure("PROFILE_INVALID", "Only Cloud browser profiles can have a subjectId. Check the ID or remove it.")
 	}
 	if (p.AuthType == AuthTokenCommand) != (p.TokenCommand != nil) {
 		return Profile{}, failure("PROFILE_INVALID", "The token-command type requires --token-cmd. Other types cannot use it.")

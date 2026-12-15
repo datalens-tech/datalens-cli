@@ -40,7 +40,12 @@ func browserCallbackAt(issuer, query string) func(context.Context, string) error
 	}
 }
 
-const defaultSignInEndpoints = "OAuth endpoint: https://auth.yandex.cloud\nDataLens API: https://api.datalens.tech\n"
+const (
+	signInHeader      = "Sign in to Yandex Cloud for profile 'work'.\n"
+	savedSubject      = "Subject ID: work-account\n"
+	defaultOAuth      = "OAuth endpoint: https://auth.yandex.cloud\n"
+	openBrowserPrompt = "\nPress Enter to open your browser..."
+)
 
 func TestCloudSessionCommands(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -58,6 +63,9 @@ func TestCloudSessionCommands(t *testing.T) {
 	var calls, exchanges int
 	want := "secret-new"
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == "https://auth.yandex.cloud/oauth/userinfo" {
+			return schemaResponse(`{"sub":"work-account"}`), nil
+		}
 		if r.URL.Host == "auth.yandex.cloud" && r.URL.Path == "/oauth/token" {
 			exchanges++
 			if r.Header.Get("DPoP") == "" || r.ParseForm() != nil {
@@ -100,7 +108,7 @@ func TestCloudSessionCommands(t *testing.T) {
 	}
 	env["DATALENS_TOKEN"] = "secret-env"
 	if res := run(0, "auth", "login", "--profile=work", "--debug"); res.stdout != "Successfully signed in to Yandex Cloud for profile 'work'.\n" ||
-		!strings.Contains(res.stderr, defaultSignInEndpoints+"Waiting for authentication...") || strings.Contains(res.stderr, "take precedence") {
+		!strings.Contains(res.stderr, signInHeader+defaultOAuth+"Waiting for authentication...") || strings.Contains(res.stderr, "take precedence") {
 		t.Fatal(res)
 	}
 	if doc, err := store.Load(); err != nil || doc.Profiles["work"].AuthType != config.AuthBrowser {
@@ -141,10 +149,18 @@ func TestCloudSessionCommands(t *testing.T) {
 		t.Fatalf("refresh: %d exchanges, %d calls", exchanges, calls)
 	}
 	run(0, "auth", "logout", "--format=json")
+	if doc, err := store.Load(); err != nil || doc.Profiles["work"].SubjectID != "work-account" || doc.Profiles["other"].SubjectID != "" {
+		t.Fatal("logout should preserve the account for this profile only")
+	}
+	if listed := run(0, "profiles", "list", "--format=json"); !strings.Contains(listed.stdout, `"subjectId":"work-account"`) {
+		t.Fatal("account missing from profile summary")
+	}
 	run(3, "rpc", "getTenantDetails", "--format=json")
 	run(0, "schema", "show", "getWorkbook")
 	opts.IsTerminal = func(io.Reader) bool { return true }
-	run(0, "auth", "login")
+	if r := run(0, "auth", "login"); r.stderr != signInHeader+savedSubject+defaultOAuth+"Waiting for authentication...\n" {
+		t.Fatal(r)
+	}
 	run(0, "profiles", "delete", "work", "--confirm=yes")
 	if data, err := store.ReadSession("work"); err != nil || data != nil {
 		t.Fatal("profile deletion left credentials behind")
@@ -284,6 +300,9 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	opts.OpenBrowser = browserCallback("code=secret-code")
 	var exchanges, calls int
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == "https://auth.yandex.cloud/oauth/userinfo" {
+			return schemaResponse(`{"sub":"work-account"}`), nil
+		}
 		if r.URL.Host == "auth.yandex.cloud" {
 			exchanges++
 			if r.ParseForm() != nil || r.Header.Get("DPoP") == "" {
@@ -320,10 +339,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 		}
 		return schemaResponse(`{"ok":true}`), nil
 	})
-	const prompt = "Sign in to Yandex Cloud for profile 'work'.\n" +
-		defaultSignInEndpoints +
-		"Your browser will open for authentication.\n" +
-		"After signing in, return to the terminal.\n\nPress Enter to continue..."
+	const prompt = signInHeader + defaultOAuth + openBrowserPrompt
 	if r := run("tenant", "settings", "show"); r.code != 0 || r.stderr != prompt+"Waiting for authentication...\n" || document(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
 	}
@@ -367,7 +383,8 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	}
 	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
 	opts.In = strings.NewReader("\n")
-	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "relogin\n" || !strings.Contains(r.stderr, "Press Enter") {
+	const repeatPrompt = signInHeader + savedSubject + defaultOAuth + openBrowserPrompt
+	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "relogin\n" || r.stderr != repeatPrompt+"Waiting for authentication...\n" {
 		t.Fatal(r)
 	}
 	if exchanges != 6 || calls != 1 {
@@ -403,6 +420,8 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 	opts.OpenBrowser = browserCallbackAt(issuer, "code=secret-code")
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
+		case issuer + "/oauth/userinfo":
+			return schemaResponse(`{"sub":"work-account"}`), nil
 		case issuer + "/oauth/token":
 			return schemaResponse(`{"access_token":"initial","refresh_token":"secret-refresh","expires_in":3600}`), nil
 		case api + "/rpc/getTenantDetails":
@@ -415,25 +434,31 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 			return nil, nil
 		}
 	})
-	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || !strings.Contains(r.stderr, api) {
+	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || strings.Contains(r.stderr, api) {
 		t.Fatal(r)
 	}
 	before := readConfig()
 	saved := document(t, before)
+	original["profiles"].(map[string]any)["work"].(map[string]any)["subjectId"] = "work-account"
 	if saved["credentialStorage"] != "keyring" || !reflect.DeepEqual(original["profiles"], saved["profiles"]) {
-		t.Fatal("login changed the profile")
+		t.Fatal("expected login to set only the account ID in the profile")
 	}
 	if r := run("tenant", "settings", "show"); r.code != 0 || document(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
 	}
 	opts.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("old session sent to a different endpoint")
+		t.Fatal("unexpected request after a profile change")
 		return nil, nil
 	})
-	for _, endpoint := range []string{issuer, api} {
-		changed := strings.Replace(before, endpoint, "https://changed.example.org", 1)
+	for _, change := range []struct{ from, to string }{
+		{issuer, "https://changed.example.org"},
+		{api, "https://changed.example.org"},
+		{"work-account", "another-account"},
+		{`"subjectId": "work-account",`, ""},
+	} {
+		changed := strings.Replace(before, change.from, change.to, 1)
 		if changed == before {
-			t.Fatalf("missing endpoint %s", endpoint)
+			t.Fatalf("missing profile value %s", change.from)
 		}
 		if err := os.WriteFile(configFile, []byte(changed), 0600); err != nil {
 			t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 )
 
@@ -99,19 +100,56 @@ func (s Store) UpdateSession(ctx context.Context, name string, update func(Profi
 	if err != nil || data == nil {
 		return err
 	}
-	c, err := s.credentials(doc.CredentialStorage)
-	if err != nil {
-		return err
-	}
 	// A successful refresh can invalidate the previous token. Finish the
 	// replacement under the lock even if cancellation arrived during rotation.
-	if err := c.set(context.WithoutCancel(ctx), sessionAccount(name), data); err != nil {
-		return storageError(err)
-	}
-	if err := removePrivateFile(s.legacySessionPath(name)); err != nil {
+	if err := s.writeSession(context.WithoutCancel(ctx), name, doc.CredentialStorage, data); err != nil {
 		return err
 	}
 	return context.Cause(ctx)
+}
+
+// SaveLogin checks the profile again after the browser round trip. Keep the
+// session locked until the account binding is visible to other commands.
+func (s Store) SaveLogin(ctx context.Context, name string, expected Profile, subjectID string, data []byte) error {
+	lock, err := s.lockSession(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	save := func(doc Document) error {
+		p, ok := doc.Profiles[name]
+		if !ok || p.AuthType != AuthBrowser || !reflect.DeepEqual(p.Profile, expected) {
+			return failure("PROFILE_CHANGED", "The profile changed during sign-in. Review its settings and retry.")
+		}
+		return s.writeSession(ctx, name, doc.CredentialStorage, data)
+	}
+	if expected.SubjectID != "" {
+		doc, err := s.Load()
+		if err != nil {
+			return err
+		}
+		return save(doc)
+	}
+	return s.mutate(ctx, func(doc *Document) error {
+		if err := save(*doc); err != nil {
+			return err
+		}
+		p := doc.Profiles[name]
+		p.SubjectID = subjectID
+		doc.Profiles[name] = p
+		return nil
+	})
+}
+
+func (s Store) writeSession(ctx context.Context, name, storage string, data []byte) error {
+	c, err := s.credentials(storage)
+	if err != nil {
+		return err
+	}
+	if err := c.set(ctx, sessionAccount(name), data); err != nil {
+		return storageError(err)
+	}
+	return removePrivateFile(s.legacySessionPath(name))
 }
 
 func (s Store) DeleteSession(ctx context.Context, name string) error {

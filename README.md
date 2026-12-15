@@ -127,7 +127,9 @@ datalens profiles create browser --installation-type=cloud --auth-type=browser -
 datalens tenant settings show --profile=browser
 ```
 
-`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. Signing in leaves the profile settings unchanged.
+`auth login`, `auth create-token` and `auth logout` require a Cloud profile with `authType` set to `browser`. On first sign-in, choose a Yandex Cloud account. The CLI saves its IAM subject ID as `subjectId` in the profile. Run `datalens profiles list` to see the saved ID. Later sign-ins send the saved ID to IAM as `yc_sub_hint` and skip the `/oauth/userinfo` lookup. The CLI relies on IAM to select the account.
+
+To switch accounts, remove `subjectId` from the profile in `config.json` and run `datalens auth login --profile=browser` to choose again. You can also set `subjectId` to a known IAM account ID or recreate the profile. Changing or removing this field requires a new sign-in. Sessions created before account binding also require one new sign-in.
 
 If a browser session is missing or can no longer be refreshed, press Enter to sign in and continue the original command. The CLI prompts only in text mode when stdin, stdout and stderr are terminals. In CI, with redirected streams, with `--non-interactive` or with `--format=json`, sign in separately in a terminal first. The CLI can refresh an existing session without interaction in all modes.
 
@@ -152,9 +154,9 @@ The CLI records its choice in `credentialStorage` in `config.json` (`keyring` or
 
 Use a separate `DATALENS_CONFIG_DIR` to test alongside older builds that reject the new `credentialStorage` field. If you used a development build with plaintext `session-<hash>.json` files, sign in again for each profile. The CLI ignores these files and removes each one after successful sign-in, logout or profile deletion.
 
-Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, its authentication type and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Both operations preserve the shared DPoP key. Neither operation revokes tokens in IAM or changes other token sources.
+Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, including its `subjectId`, and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Both operations preserve the shared DPoP key. Neither operation revokes tokens in IAM or changes other token sources.
 
-Set `--oauth-endpoint` to the Cloud OAuth base URL. The CLI appends `/oauth/authorize` and `/oauth/token`. Use only trusted HTTPS endpoints. Changing the API or OAuth endpoint requires a new sign-in. For preproduction, supply all three addresses.
+Set `--oauth-endpoint` to the Cloud OAuth base URL. The CLI appends `/oauth/authorize`, `/oauth/token` and `/oauth/userinfo`. Use only trusted HTTPS endpoints. Changing the API or OAuth endpoint requires a new sign-in. For preproduction, supply all three addresses.
 
 ```sh
 datalens profiles create dl-preprod --installation-type=cloud --auth-type=browser \

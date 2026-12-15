@@ -134,7 +134,7 @@ func TestLoginAndRefresh(t *testing.T) {
 		r, err := url.Parse(redirect)
 		if err != nil || r.Hostname() != "127.0.0.1" || r.Scheme != "http" || r.Port() == "" || r.Path != "/auth/callback" ||
 			params.Get("client_id") != "yc.oauth.public-sdk" || params.Get("scope") != "openid offline_access" ||
-			params.Get("response_type") != "code" || params.Get("code_challenge_method") != "S256" || len(state) < 32 || params.Get("prompt") != "select_account" {
+			params.Get("response_type") != "code" || params.Get("code_challenge_method") != "S256" || len(state) < 32 || params.Get("prompt") != "select_account" || params.Has("yc_sub_hint") {
 			t.Error("invalid authorization parameters")
 			return errors.New("invalid parameters")
 		}
@@ -144,7 +144,15 @@ func TestLoginAndRefresh(t *testing.T) {
 		return callbackRequest(redirect, state, "code=secret-code", 200)
 	}
 	seen := map[string]bool{}
+	userInfoCalls := 0
 	c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == issuer+"/oauth/userinfo" {
+			userInfoCalls++
+			if req.Method != "POST" || req.Header.Get("Authorization") != "Bearer access1" || req.Header.Get("DPoP") != "" || req.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+				t.Fatal("invalid userinfo request")
+			}
+			return response(200, `{"sub":"account-1"}`), nil
+		}
 		if req.Method != "POST" || req.URL.String() != issuer+"/oauth/token" || req.Header.Get("Authorization") != "" ||
 			!strings.HasPrefix(req.UserAgent(), "datalens-cli/") || req.ParseForm() != nil ||
 			req.Form.Get("client_id") != clientID || req.Form.Has("client_secret") {
@@ -200,11 +208,18 @@ func TestLoginAndRefresh(t *testing.T) {
 		}
 		now = now.Add(3590 * time.Second)
 	}
+	doc, err := c.store.Load()
+	if err != nil || doc.Profiles[c.name].SubjectID != "account-1" || userInfoCalls != 1 {
+		t.Fatal("expected one userinfo call at login and a saved account")
+	}
 }
 
 func TestConcurrentRefreshAndFailures(t *testing.T) {
 	c := testClient(t)
-	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
 		return response(200, `{"access_token":"old","refresh_token":"secret","expires_in":1}`), nil
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -298,7 +313,7 @@ func TestManualSignInTimeout(t *testing.T) {
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	defer cancel()
-	_, err := c.authorize(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, &out)
+	_, err := c.authorize(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, "", &out)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(out.String(), c.issuer+"/oauth/authorize?") || strings.Contains(out.String(), "secret") {
 		t.Fatalf("unexpected manual sign-in fallback: %v", err)
 	}
@@ -313,7 +328,10 @@ func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 	if err := c.store.Create(t.Context(), "Work", p); err != nil {
 		t.Fatal(err)
 	}
-	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
 		return response(200, `{"access_token":"original","refresh_token":"secret","expires_in":3600}`), nil
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -353,13 +371,19 @@ func TestProfilesShareKeyButNotSessions(t *testing.T) {
 	if err := c.store.Create(ctx, "personal", p); err != nil {
 		t.Fatal(err)
 	}
-	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"work-id"}`), nil
+		}
 		return response(200, `{"access_token":"work","refresh_token":"secret","expires_in":3600}`), nil
 	})
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	other := New(c.store, "personal", p, transportFunc(func(*http.Request) (*http.Response, error) {
+	other := New(c.store, "personal", p, transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"personal-id"}`), nil
+		}
 		return response(200, `{"access_token":"personal","refresh_token":"another","expires_in":3600}`), nil
 	}))
 	other.OpenBrowser = c.OpenBrowser
@@ -403,5 +427,83 @@ func TestProfilesShareKeyButNotSessions(t *testing.T) {
 	var problem *output.Error
 	if _, err := other.Token(ctx); !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" {
 		t.Fatalf("expected a new sign-in, got %v", err)
+	}
+}
+
+func TestLoginReusesSavedSubject(t *testing.T) {
+	c := testClient(t)
+	ctx := t.Context()
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			return response(200, `{"access_token":"first","refresh_token":"refresh","expires_in":3600}`), nil
+		case "/oauth/userinfo":
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		t.Fatal("unexpected IAM request")
+		return nil, nil
+	})
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.DeleteSession(ctx, c.name); err != nil {
+		t.Fatal(err)
+	}
+	open := c.OpenBrowser
+	c.OpenBrowser = func(ctx context.Context, address string) error {
+		u, err := url.Parse(address)
+		if err != nil {
+			return err
+		}
+		if q := u.Query(); q.Get("yc_sub_hint") != "account-1" || q.Has("prompt") {
+			t.Error("expected the saved subject hint without account selection")
+		}
+		return open(ctx, address)
+	}
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/oauth/token" {
+			t.Fatal("unexpected IAM request on repeat sign-in", r.URL.Path)
+		}
+		return response(200, `{"access_token":"second","refresh_token":"refresh","expires_in":3600}`), nil
+	})
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c.Token(ctx); err != nil || token.Value != "second" {
+		t.Fatal("could not sign back into the saved account")
+	}
+}
+
+func TestFirstLoginRequiresUserInfo(t *testing.T) {
+	c := testClient(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		code int
+		body string
+	}{
+		{200, `{}`},
+		{200, `{"sub":"secret\nwrong"}`},
+		{200, "invalid secret"},
+		{403, `{"sub":"account-1","error_description":"secret"}`},
+		{307, `{"sub":"account-1"}`},
+	} {
+		c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/oauth/token":
+				return response(200, `{"access_token":"first","refresh_token":"refresh","expires_in":3600}`), nil
+			case "/oauth/userinfo":
+				res := response(tc.code, tc.body)
+				res.Header = http.Header{"Location": {"https://example.org/secret"}}
+				return res, nil
+			}
+			t.Fatal("followed a userinfo redirect")
+			return nil, nil
+		})
+		if err := c.Login(ctx, io.Discard); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("unexpected result for HTTP %d: %v", tc.code, err)
+		}
+		if data, err := c.store.ReadSession(c.name); err != nil || data != nil {
+			t.Fatal("failed account lookup left a session")
+		}
 	}
 }

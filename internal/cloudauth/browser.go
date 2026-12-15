@@ -34,7 +34,7 @@ type callback struct {
 	err  error
 }
 
-func (c Client) authorize(ctx context.Context, key *rsa.PublicKey, out io.Writer) (url.Values, error) {
+func (c Client) authorize(ctx context.Context, key *rsa.PublicKey, subjectID string, out io.Writer) (url.Values, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, failure("Cannot listen on 127.0.0.1 for the Cloud sign-in callback.")
@@ -45,9 +45,14 @@ func (c Client) authorize(ctx context.Context, key *rsa.PublicKey, out io.Writer
 	challenge := sha256.Sum256([]byte(verifier))
 	params := url.Values{
 		"client_id": {clientID}, "response_type": {"code"}, "scope": {"openid offline_access"},
-		"redirect_uri": {redirect}, "state": {state}, "prompt": {"select_account"},
+		"redirect_uri": {redirect}, "state": {state},
 		"code_challenge": {encode(challenge[:])}, "code_challenge_method": {"S256"},
 		"dpop_jkt": {thumbprint(key)},
+	}
+	if subjectID == "" {
+		params.Set("prompt", "select_account")
+	} else {
+		params.Set("yc_sub_hint", subjectID)
 	}
 	address := c.issuer + "/oauth/authorize?" + params.Encode()
 

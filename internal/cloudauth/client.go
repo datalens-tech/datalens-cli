@@ -36,14 +36,15 @@ func New(store config.Store, name string, p config.Profile, transport http.Round
 }
 
 type session struct {
-	Profile  string    `json:"profile"`
-	API      string    `json:"api"`
-	Issuer   string    `json:"issuer"`
-	ClientID string    `json:"clientId"`
-	KeyID    string    `json:"dpopJkt"`
-	Refresh  string    `json:"refreshToken"`
-	Access   string    `json:"accessToken"`
-	Expires  time.Time `json:"expiresAt"`
+	Profile   string    `json:"profile"`
+	API       string    `json:"api"`
+	Issuer    string    `json:"issuer"`
+	ClientID  string    `json:"clientId"`
+	SubjectID string    `json:"subjectId"`
+	KeyID     string    `json:"dpopJkt"`
+	Refresh   string    `json:"refreshToken"`
+	Access    string    `json:"accessToken"`
+	Expires   time.Time `json:"expiresAt"`
 }
 
 func failure(message string) *output.Error {
@@ -70,7 +71,18 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	form, err := c.authorize(ctx, &key.PublicKey, out)
+	doc, err := c.store.Load()
+	if err != nil {
+		return err
+	}
+	_, profile, err := config.Resolve(doc, c.name, "")
+	if err != nil {
+		return err
+	}
+	if !c.matchesProfile(profile) {
+		return failure("The profile changed. Review its settings and retry.")
+	}
+	form, err := c.authorize(ctx, &key.PublicKey, profile.SubjectID, out)
 	if err != nil {
 		return err
 	}
@@ -81,12 +93,18 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if s.Refresh == "" {
 		return failure("Cloud IAM did not issue a refresh token. Check organization key policies, offline access and refresh token quotas, or use a ready IAM token.")
 	}
-	return c.store.UpdateSession(ctx, c.name, func(p config.Profile) ([]byte, error) {
-		if !c.matchesProfile(p) {
-			return nil, failure("The profile changed during sign-in. Review its settings and retry.")
+	s.SubjectID = profile.SubjectID
+	if s.SubjectID == "" {
+		s.SubjectID, err = c.userInfo(ctx, s.Access)
+		if err != nil {
+			return err
 		}
-		return json.Marshal(s)
-	})
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return c.store.SaveLogin(ctx, c.name, profile, s.SubjectID, encoded)
 }
 
 func (c Client) matchesProfile(p config.Profile) bool {
@@ -124,6 +142,9 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 		s, err := c.read()
 		if err != nil {
 			return nil, err
+		}
+		if s.SubjectID == "" || s.SubjectID != p.SubjectID {
+			return nil, c.loginRequired()
 		}
 		if c.now().Add(time.Minute).Before(s.Expires) {
 			token = AccessToken{Value: s.Access, ExpiresAt: s.Expires}
@@ -166,18 +187,11 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 	if err != nil {
 		return failure("Cannot create the Cloud token request.")
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", "datalens-cli/"+buildinfo.Version)
 	req.Header.Set("DPoP", jwt)
-	client := http.Client{Transport: c.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
+	status, data, err := c.doIAM(req)
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			return cause
-		}
-		return failure("Cannot reach Cloud IAM. Check the network connection and retry.")
+		return err
 	}
-	defer res.Body.Close()
 	// IAM errors and transport diagnostics may contain credentials. Never echo them.
 	var reply struct {
 		Access    string `json:"access_token"`
@@ -185,14 +199,13 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 		ExpiresIn int64  `json:"expires_in"`
 		Error     string `json:"error"`
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, 256<<10))
-	decoded := err == nil && json.Unmarshal(data, &reply) == nil
-	if res.StatusCode != http.StatusOK || reply.Error != "" {
+	decoded := json.Unmarshal(data, &reply) == nil
+	if status != http.StatusOK || reply.Error != "" {
 		if form.Get("grant_type") == "refresh_token" &&
-			(reply.Error == "invalid_grant" || reply.Error == "invalid_token" || res.StatusCode == http.StatusUnauthorized) {
+			(reply.Error == "invalid_grant" || reply.Error == "invalid_token" || status == http.StatusUnauthorized) {
 			return c.loginRequired()
 		}
-		return failure(fmt.Sprintf("Cloud IAM rejected the token request (HTTP %d).", res.StatusCode))
+		return failure(fmt.Sprintf("Cloud IAM rejected the token request (HTTP %d).", status))
 	}
 	if !decoded || !validToken(reply.Access) || reply.ExpiresIn <= 0 || reply.ExpiresIn > 1<<31 ||
 		(reply.Refresh != "" && !validToken(reply.Refresh)) {
@@ -204,4 +217,43 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 		s.Refresh = reply.Refresh
 	}
 	return nil
+}
+
+// Look up the selected account when the profile has no saved subject yet.
+func (c Client) userInfo(ctx context.Context, access string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.issuer+"/oauth/userinfo", nil)
+	if err != nil {
+		return "", failure("Cannot create the Cloud user info request.")
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	status, data, err := c.doIAM(req)
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		Subject string `json:"sub"`
+	}
+	if status != http.StatusOK || json.Unmarshal(data, &info) != nil || !config.ValidSubjectID(info.Subject) {
+		return "", failure("Cannot verify the signed-in account with Cloud IAM. Retry sign-in.")
+	}
+	return info.Subject, nil
+}
+
+func (c Client) doIAM(req *http.Request) (int, []byte, error) {
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "datalens-cli/"+buildinfo.Version)
+	client := http.Client{Transport: c.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		if cause := context.Cause(req.Context()); cause != nil {
+			return 0, nil, cause
+		}
+		return 0, nil, failure("Cannot reach Cloud IAM. Check the network connection and retry.")
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 256<<10))
+	if err != nil {
+		return 0, nil, failure("Cannot read the response from Cloud IAM.")
+	}
+	return res.StatusCode, data, nil
 }

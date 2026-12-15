@@ -38,7 +38,7 @@ func (a *app) authCommand() *cobra.Command {
 	auth := &cobra.Command{Use: "auth", Short: "Manage local Yandex Cloud sessions", Args: groupArgs, RunE: showHelp}
 	login := &cobra.Command{
 		Use: "login", Short: "Sign in to Yandex Cloud in a browser", Args: exactArgs(0),
-		Long:    "Sign in on this computer and save a Cloud session for the selected profile. The CLI uses the system keyring when available. Requires an interactive terminal and text output.",
+		Long:    "Sign in on this computer and save a Cloud session for the selected profile.",
 		Example: "  datalens auth login --profile=work",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.nonInteractive || a.format != "text" || cmd.Flags().Changed("auth-token") {
@@ -53,7 +53,7 @@ func (a *app) authCommand() *cobra.Command {
 	}
 	login.Flags().Duration("timeout", loginTimeout, "Time limit for browser sign-in and token exchange")
 	auth.AddCommand(login, a.createTokenCommand(), &cobra.Command{
-		Use: "logout", Short: "Remove the local Cloud session without revoking tokens in IAM", Args: exactArgs(0),
+		Use: "logout", Short: "Remove the local Cloud session", Args: exactArgs(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("auth-token") {
 				return usageError("Omit --auth-token to remove the selected profile's local Cloud session.")
@@ -69,20 +69,26 @@ func (a *app) authCommand() *cobra.Command {
 			if err := store.DeleteSession(cmd.Context(), p.name); err != nil {
 				return err
 			}
-			return a.writer.Result(map[string]string{"name": p.name}, fmt.Sprintf("Cleared the local Cloud session for profile %s. Other token sources are unchanged.\n", p.name))
+			return a.writer.Result(map[string]string{"name": p.name}, fmt.Sprintf("Cleared the local Cloud session for profile %s.", p.name))
 		},
 	})
 	return auth
 }
 
-const signInEndpoints = "OAuth endpoint: %s\nDataLens API: %s\n"
+func signInDetails(p profileContext) string {
+	message := fmt.Sprintf("Sign in to Yandex Cloud for profile '%s'.\n", p.name)
+	if p.SubjectID != "" {
+		message += "Subject ID: " + p.SubjectID + "\n"
+	}
+	return message + "OAuth endpoint: " + p.OAuthEndpoint + "\n"
+}
 
 func (a *app) login(ctx context.Context, p profileContext) error {
 	if err := requireBrowserProfile(p); err != nil {
 		return err
 	}
 	cloud := a.cloudClient(p)
-	if _, err := fmt.Fprintf(a.options.Err, signInEndpoints, p.OAuthEndpoint, p.RPCBaseURL()); err != nil {
+	if _, err := fmt.Fprint(a.options.Err, signInDetails(p)); err != nil {
 		return err
 	}
 	if err := cloud.Login(ctx, a.options.Err); err != nil {
@@ -128,11 +134,7 @@ func (a *app) sessionToken(ctx context.Context, cmd *cobra.Command, p profileCon
 	err = a.withExtraTime(cmd, loginTimeout, func(parent context.Context) error {
 		signIn, cancel := context.WithTimeout(parent, loginTimeout)
 		defer cancel()
-		const prompt = "Sign in to Yandex Cloud for profile '%s'.\n" +
-			signInEndpoints +
-			"Your browser will open for authentication.\n" +
-			"After signing in, return to the terminal.\n\nPress Enter to continue..."
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), prompt, p.name, p.OAuthEndpoint, p.RPCBaseURL()); err != nil {
+		if _, err := fmt.Fprint(cmd.ErrOrStderr(), signInDetails(p), "\nPress Enter to open your browser..."); err != nil {
 			return err
 		}
 		answer := make(chan bool, 1)

@@ -130,6 +130,7 @@ type profileSummary struct {
 	Endpoint        string            `json:"endpoint,omitempty"`
 	APIEndpoint     string            `json:"apiEndpoint,omitempty"`
 	OrganizationID  string            `json:"organizationId,omitempty"`
+	SubjectID       string            `json:"subjectId,omitempty"`
 	HasTokenCommand bool              `json:"hasTokenCommand,omitempty"`
 	OAuthEndpoint   string            `json:"oauthEndpoint,omitempty"`
 	AuthType        string            `json:"authType,omitempty"`
@@ -172,6 +173,7 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				if problem == "" {
 					summary.Installation, summary.Endpoint, summary.APIEndpoint = profile.Installation, profile.Endpoint, profile.RPCBaseURL()
 					summary.OrganizationID = profile.OrganizationID
+					summary.SubjectID = profile.SubjectID
 					summary.AuthType = profile.AuthType
 					summary.OAuthEndpoint = profile.OAuthEndpoint
 					summary.HasTokenCommand = len(profile.TokenCommand) > 0
@@ -187,7 +189,11 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				if problem != "" {
 					fmt.Fprintf(&text, "%s %s\tinvalid: %s\n", marker, displayProfileName(name), problem)
 				} else {
-					fmt.Fprintf(&text, "%s %s\t%s\t%s\t%s\n", marker, name, profile.Installation, profile.Endpoint, profile.AuthType)
+					fmt.Fprintf(&text, "%s %s\t%s\t%s\t%s", marker, name, profile.Installation, profile.Endpoint, profile.AuthType)
+					if profile.SubjectID != "" {
+						fmt.Fprintf(&text, "\tsubjectId=%s", profile.SubjectID)
+					}
+					text.WriteByte('\n')
 				}
 			}
 			return a.writer.Result(struct {

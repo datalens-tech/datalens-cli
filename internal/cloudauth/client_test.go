@@ -213,7 +213,47 @@ func TestLoginAndRefresh(t *testing.T) {
 	}
 }
 
+func TestCachedTokenSkipsSessionLock(t *testing.T) {
+	c := testClient(t)
+	ctx := t.Context()
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		return response(200, `{"access_token":"cached","refresh_token":"refresh","expires_in":3600}`), nil
+	})
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected IAM request while the session is locked")
+		return nil, nil
+	})
+	err := c.store.UpdateSession(ctx, c.name, func(config.Profile) ([]byte, error) {
+		read, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if token, err := c.Token(read); err != nil || token.Value != "cached" || !token.ExpiresAt.Equal(now.Add(time.Hour)) {
+			t.Fatalf("cached token unavailable under lock: %v", err)
+		}
+		now = now.Add(59 * time.Minute)
+		refresh, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer stop()
+		if token, err := c.Token(refresh); !errors.Is(err, context.DeadlineExceeded) || token.Value != "" {
+			t.Fatalf("refresh did not wait for the session lock: %v", err)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConcurrentRefreshAndFailures(t *testing.T) {
+	// The in-memory keyring mock cannot handle concurrent reads and writes.
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	t.Cleanup(keyring.MockInit)
 	c := testClient(t)
 	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
@@ -389,11 +429,11 @@ func TestProfilesShareKeyButNotSessions(t *testing.T) {
 	if err := other.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	work, err := c.read()
+	work, err := c.currentSession(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	personal, err := other.read()
+	personal, err := other.currentSession(ctx)
 	if err != nil || personal.KeyID != work.KeyID || personal.Access != "personal" || work.Access != "work" {
 		t.Fatal("expected distinct tokens bound to one key")
 	}
@@ -473,7 +513,7 @@ func TestLoginVerifiesSavedSubject(t *testing.T) {
 	if err := c.Login(ctx, io.Discard); !errors.As(err, &problem) || problem.Code != "AUTH_CLOUD_FAILED" {
 		t.Fatalf("expected account mismatch, got %v", err)
 	}
-	if s, err := c.read(); err != nil || s.Access != "first" || s.Refresh != "refresh" || s.SubjectID != "account-1" {
+	if s, err := c.currentSession(ctx); err != nil || s.Access != "first" || s.Refresh != "refresh" || s.SubjectID != "account-1" {
 		t.Fatal("account mismatch replaced the existing session")
 	}
 	if err := c.store.DeleteSession(ctx, c.name); err != nil {

@@ -71,11 +71,7 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	doc, err := c.store.Load()
-	if err != nil {
-		return err
-	}
-	_, profile, err := config.Resolve(doc, c.name, "")
+	profile, err := c.currentProfile()
 	if err != nil {
 		return err
 	}
@@ -111,16 +107,42 @@ func (c Client) matchesProfile(p config.Profile) bool {
 	return p.AuthType == config.AuthBrowser && p.OAuthEndpoint == c.issuer && p.RPCBaseURL() == c.api
 }
 
-func (c Client) read() (session, error) {
-	data, err := c.store.ReadSession(c.name)
+func (c Client) currentProfile() (config.Profile, error) {
+	doc, err := c.store.Load()
+	if err != nil {
+		return config.Profile{}, err
+	}
+	_, p, err := config.Resolve(doc, c.name, "")
+	return p, err
+}
+
+func (c Client) currentSession(ctx context.Context) (session, error) {
+	if err := context.Cause(ctx); err != nil {
+		return session{}, err
+	}
+	p, err := c.currentProfile()
 	if err != nil {
 		return session{}, err
 	}
-	if data == nil {
+	return c.readSession(ctx, p)
+}
+
+func (c Client) readSession(ctx context.Context, p config.Profile) (session, error) {
+	if !c.matchesProfile(p) {
+		return session{}, failure("The profile changed. Review its settings and retry.")
+	}
+	data, err := c.store.ReadSession(c.name)
+	if cause := context.Cause(ctx); cause != nil {
+		return session{}, cause
+	}
+	if err != nil {
+		return session{}, err
+	}
+	if data == nil || p.SubjectID == "" {
 		return session{}, c.loginRequired()
 	}
 	var s session
-	if json.Unmarshal(data, &s) != nil || s.Profile != c.name || s.API != c.api ||
+	if json.Unmarshal(data, &s) != nil || s.Profile != c.name || s.SubjectID != p.SubjectID || s.API != c.api ||
 		s.Issuer != c.issuer || s.ClientID != clientID || s.KeyID == "" || !validToken(s.Refresh) || !validToken(s.Access) {
 		return session{}, c.loginRequired()
 	}
@@ -132,21 +154,32 @@ type AccessToken struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+func (s session) fresh(now time.Time) bool {
+	return now.Add(time.Minute).Before(s.Expires)
+}
+
+func (s session) accessToken() AccessToken {
+	return AccessToken{Value: s.Access, ExpiresAt: s.Expires}
+}
+
 func (c Client) Token(ctx context.Context) (AccessToken, error) {
+	s, err := c.currentSession(ctx)
+	if err != nil {
+		return AccessToken{}, err
+	}
+	if s.fresh(c.now()) {
+		return s.accessToken(), nil
+	}
+
 	var token AccessToken
-	err := c.store.UpdateSession(ctx, c.name, func(p config.Profile) ([]byte, error) {
-		if !c.matchesProfile(p) {
-			return nil, failure("The profile changed. Review its settings and retry.")
-		}
-		s, err := c.read()
+	err = c.store.UpdateSession(ctx, c.name, func(p config.Profile) ([]byte, error) {
+		// Another process may have refreshed or removed the session while we waited.
+		s, err := c.readSession(ctx, p)
 		if err != nil {
 			return nil, err
 		}
-		if s.SubjectID == "" || s.SubjectID != p.SubjectID {
-			return nil, c.loginRequired()
-		}
-		if c.now().Add(time.Minute).Before(s.Expires) {
-			token = AccessToken{Value: s.Access, ExpiresAt: s.Expires}
+		if s.fresh(c.now()) {
+			token = s.accessToken()
 			return nil, nil
 		}
 		data, err := c.store.ReadDPoPKey()
@@ -161,7 +194,7 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 		if err := c.exchange(ctx, key, form, &s); err != nil {
 			return nil, err
 		}
-		token = AccessToken{Value: s.Access, ExpiresAt: s.Expires}
+		token = s.accessToken()
 		return json.Marshal(s)
 	})
 	if err != nil {

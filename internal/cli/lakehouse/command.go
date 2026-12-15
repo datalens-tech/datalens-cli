@@ -7,8 +7,9 @@ import (
 )
 
 type Session struct {
-	Client api.Client
-	Output *output.Writer
+	ProfileName string
+	Client      api.Client
+	Output      *output.Writer
 }
 
 func NewCommand(commands ...*cobra.Command) *cobra.Command {

@@ -37,7 +37,7 @@ func (a *app) resolveToken(cmd *cobra.Command, profile profileContext) (string, 
 		}
 		var stderr io.Writer
 		if a.format == "text" {
-			stderr = cmd.ErrOrStderr()
+			stderr = &commandStream{ctx: cmd.Context(), dest: cmd.ErrOrStderr()}
 		}
 		return runTokenCommand(cmd.Context(), profile.TokenCommand, stderr)
 	case config.AuthServiceAccount:

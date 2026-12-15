@@ -167,6 +167,35 @@ func TestCloudSessionCommands(t *testing.T) {
 	}
 }
 
+func TestLakehouseLogsBrowserSignInWithoutCommandTimeout(t *testing.T) {
+	opts, store := setupOptions(t, "\n")
+	if err := store.Create(t.Context(), "work", config.Profile{Installation: "cloud", OrganizationID: "org"}); err != nil {
+		t.Fatal(err)
+	}
+	opts.OutputsAreTerminals = true
+	opts.OpenBrowser = browserCallback("code=secret-code")
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			return schemaResponse(`{"access_token":"access","refresh_token":"refresh","expires_in":3600}`), nil
+		case "/oauth/userinfo":
+			return schemaResponse(`{"sub":"work-account"}`), nil
+		case jobLogsPath:
+			if r.Header.Get("Authorization") != "Bearer access" {
+				t.Fatal("expected the new browser session")
+			}
+			return jobHTTPResponse(200, logBatch("1", true, logRecord("OUT", "ok"))), nil
+		default:
+			t.Fatalf("unexpected request to %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+	got := execute(t.Context(), opts, jobInstanceArgs("logs", logInstanceFlag)...)
+	if got.code != 0 || got.stdout != "ok\n" || !strings.Contains(got.stderr, openBrowserPrompt) {
+		t.Fatal(got)
+	}
+}
+
 func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
 	opts, store := setupOptions(t, "")
 	for name, p := range map[string]config.Profile{

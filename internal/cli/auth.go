@@ -136,10 +136,11 @@ func (a *app) sessionToken(cmd *cobra.Command, p profileContext) (cloudauth.Acce
 				return problem
 			}
 		}
-		return cloud.Login(signIn, cmd.ErrOrStderr())
+		if err := cloud.Login(signIn, cmd.ErrOrStderr()); err != nil {
+			return err
+		}
+		token, err = cloud.Token(signIn)
+		return err
 	})
-	if err != nil {
-		return cloudauth.AccessToken{}, err
-	}
-	return cloud.Token(cmd.Context())
+	return token, err
 }

@@ -12,11 +12,20 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"time"
 	"unicode/utf8"
 
 	"github.com/datalens-tech/datalens-cli/internal/buildinfo"
+	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
+
+type Client struct {
+	Profile        config.Profile
+	Transport      http.RoundTripper
+	Token          string `json:"-"`
+	RequestTimeout time.Duration
+}
 
 var actionName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]*$")
 
@@ -39,6 +48,12 @@ func ValidateRPC(action string, args json.RawMessage) error {
 }
 
 func (client Client) Call(ctx context.Context, action string, args json.RawMessage) (json.RawMessage, error) {
+	if client.RequestTimeout > 0 {
+		timeout := &output.Error{Code: "API_REQUEST_TIMEOUT", Message: action + " request timed out.", ExitCode: 1}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
+		defer cancel()
+	}
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
 	request, err := client.newRPCRequest(requestCtx, action, args)

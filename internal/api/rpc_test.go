@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datalens-tech/datalens-cli/internal/config"
@@ -129,6 +130,27 @@ func TestPermanentTransportError(t *testing.T) {
 			t.Errorf("%T: permanent=%t, want %t", test.err, got, test.permanent)
 		}
 	}
+}
+
+func TestRPCRequestTimeoutDuringResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {
+			body := responseReaderFunc(func([]byte) (int, error) {
+				<-r.Context().Done()
+				return 0, r.Context().Err()
+			})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+		})
+		client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
+		client.RequestTimeout = time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := client.Call(ctx, "getDetails", json.RawMessage("{}"))
+		requireCode(t, err, "API_REQUEST_TIMEOUT", 1)
+		if ctx.Err() != nil {
+			t.Fatal("request timeout cancelled the command")
+		}
+	})
 }
 
 func TestRPCCancelDuringResponse(t *testing.T) {

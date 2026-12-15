@@ -787,12 +787,6 @@ func (client Client) call(
 	action string,
 	request any,
 ) (json.RawMessage, error) {
-	if client.RequestTimeout > 0 {
-		timeout := &output.Error{Code: "API_REQUEST_TIMEOUT", Message: action + " request timed out.", ExitCode: 1}
-		requestCtx, cancel := context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
-		defer cancel()
-		ctx = requestCtx
-	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return nil, err

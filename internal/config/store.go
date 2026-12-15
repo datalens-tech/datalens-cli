@@ -172,6 +172,9 @@ func (s Store) Load() (Document, error) {
 	if err := decoder.Decode(&doc); err != nil || doc.Profiles == nil {
 		return Document{}, failure("CONFIG_INVALID", "Configuration file has an invalid structure.")
 	}
+	if doc.CredentialStorage != "" && doc.CredentialStorage != storageKeyring && doc.CredentialStorage != storageFile {
+		return Document{}, failure("CONFIG_INVALID", "Set credentialStorage to keyring or file in config.json.")
+	}
 	if doc.CurrentProfile == "" {
 		doc.CurrentProfile = doc.ActiveName()
 	} else if _, ok := doc.Profiles[doc.CurrentProfile]; !ok {
@@ -280,12 +283,12 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
 		// Keep a concurrent sign-in from restoring credentials during deletion.
-		if _, statErr := os.Lstat(s.sessionPath(name)); doc.Profiles[name].Installation == "cloud" || !errors.Is(statErr, os.ErrNotExist) {
+		if doc.Profiles[name].AuthType == AuthBrowser || s.hasSessionFiles(name) {
 			lock, err = s.lockSession(ctx, name)
 			if err != nil {
 				return err
 			}
-			if err := s.removeSession(name); err != nil {
+			if err := s.removeSession(name, doc.CredentialStorage); err != nil {
 				return err
 			}
 		}
@@ -357,6 +360,9 @@ func writePrivateFile(ctx context.Context, path string, data []byte) error {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
+	if err := restrictFile(temp.Name()); err != nil {
+		return failure("CONFIG_IO", "Cannot restrict the configuration file to the current user.")
+	}
 	if _, err := temp.Write(data); err != nil {
 		return failure("CONFIG_IO", "Cannot write the configuration file.")
 	}

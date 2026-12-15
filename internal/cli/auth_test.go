@@ -9,12 +9,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/zalando/go-keyring"
+
 	"github.com/datalens-tech/datalens-cli/internal/config"
 )
+
+func init() { keyring.MockInit() }
 
 func browserCallback(query string) func(context.Context, string) error {
 	return browserCallbackAt("https://auth.yandex.cloud", query)
@@ -394,7 +399,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 		}
 		return string(data)
 	}
-	before := readConfig()
+	original := document(t, readConfig())
 	opts.OpenBrowser = browserCallbackAt(issuer, "code=secret-code")
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
@@ -413,7 +418,9 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || !strings.Contains(r.stderr, api) {
 		t.Fatal(r)
 	}
-	if readConfig() != before {
+	before := readConfig()
+	saved := document(t, before)
+	if saved["credentialStorage"] != "keyring" || !reflect.DeepEqual(original["profiles"], saved["profiles"]) {
 		t.Fatal("login changed the profile")
 	}
 	if r := run("tenant", "settings", "show"); r.code != 0 || document(t, r.stdout)["ok"] != true {

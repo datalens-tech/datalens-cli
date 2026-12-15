@@ -38,7 +38,7 @@ func (a *app) authCommand() *cobra.Command {
 	auth := &cobra.Command{Use: "auth", Short: "Manage local Yandex Cloud sessions", Args: groupArgs, RunE: showHelp}
 	login := &cobra.Command{
 		Use: "login", Short: "Sign in to Yandex Cloud in a browser", Args: exactArgs(0),
-		Long:    "Sign in on this computer and save IAM tokens and the private DPoP key in a local file for the selected Cloud profile. Requires an interactive terminal and text output.",
+		Long:    "Sign in on this computer and save a Cloud session for the selected profile. The CLI uses the system keyring when available. Requires an interactive terminal and text output.",
 		Example: "  datalens auth login --profile=work",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.nonInteractive || a.format != "text" || cmd.Flags().Changed("auth-token") {

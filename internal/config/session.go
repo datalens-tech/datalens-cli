@@ -11,17 +11,38 @@ import (
 )
 
 // Hash names so that profiles also remain distinct on case-insensitive filesystems.
-func (s Store) sessionPath(name string) string {
-	return filepath.Join(s.Dir, fmt.Sprintf("session-%x.json", sha256.Sum256([]byte(name))))
+func sessionAccount(name string) string {
+	return fmt.Sprintf("session-%x", sha256.Sum256([]byte(name)))
+}
+
+// Development builds stored plaintext sessions here. Never read them.
+func (s Store) legacySessionPath(name string) string {
+	return filepath.Join(s.Dir, sessionAccount(name)+".json")
+}
+
+// A profile edited by hand may no longer use browser authentication.
+// Even keyring-backed sessions leave their per-profile lock on disk.
+func (s Store) hasSessionFiles(name string) bool {
+	base := filepath.Join(s.Dir, sessionAccount(name))
+	for _, suffix := range []string{".lock", ".enc", ".json"} {
+		if _, err := os.Lstat(base + suffix); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // Use a separate lock per profile. A refresh can rotate the refresh token, so
 // the lock must cover the read, network request and atomic replacement.
 func (s Store) lockSession(ctx context.Context, name string) (*os.File, error) {
+	return s.lockCredential(ctx, sessionAccount(name))
+}
+
+func (s Store) lockCredential(ctx context.Context, account string) (*os.File, error) {
 	if _, err := inspect(filepath.Clean(s.Dir), true); err != nil {
 		return nil, safeIO(err, "Cannot access the configuration directory.")
 	}
-	path := s.sessionPath(name) + ".lock"
+	path := filepath.Join(s.Dir, account+".lock")
 	if _, err := inspect(path, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, safeIO(err, "Cannot access the session lock.")
 	}
@@ -52,7 +73,7 @@ func (s Store) lockSession(ctx context.Context, name string) (*os.File, error) {
 }
 
 func (s Store) ReadSession(name string) ([]byte, error) {
-	return readPrivateFile(s.sessionPath(name), "Cloud session")
+	return s.readCredential(sessionAccount(name))
 }
 
 // UpdateSession runs update with the current profile under the session lock.
@@ -78,7 +99,19 @@ func (s Store) UpdateSession(ctx context.Context, name string, update func(Profi
 	if err != nil || data == nil {
 		return err
 	}
-	return writePrivateFile(ctx, s.sessionPath(name), data)
+	c, err := s.credentials(doc.CredentialStorage)
+	if err != nil {
+		return err
+	}
+	// A successful refresh can invalidate the previous token. Finish the
+	// replacement under the lock even if cancellation arrived during rotation.
+	if err := c.set(context.WithoutCancel(ctx), sessionAccount(name), data); err != nil {
+		return storageError(err)
+	}
+	if err := removePrivateFile(s.legacySessionPath(name)); err != nil {
+		return err
+	}
+	return context.Cause(ctx)
 }
 
 func (s Store) DeleteSession(ctx context.Context, name string) error {
@@ -87,11 +120,25 @@ func (s Store) DeleteSession(ctx context.Context, name string) error {
 		return err
 	}
 	defer lock.Close()
-	return s.removeSession(name)
+	doc, err := s.Load()
+	if err != nil {
+		return err
+	}
+	return s.removeSession(name, doc.CredentialStorage)
 }
 
-func (s Store) removeSession(name string) error {
-	path := s.sessionPath(name)
+func (s Store) removeSession(name, storage string) error {
+	c, err := s.credentials(storage)
+	if err != nil {
+		return err
+	}
+	if err := c.remove(sessionAccount(name)); err != nil {
+		return err
+	}
+	return removePrivateFile(s.legacySessionPath(name))
+}
+
+func removePrivateFile(path string) error {
 	if _, err := inspect(path, false); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {

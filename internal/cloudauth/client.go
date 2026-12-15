@@ -2,9 +2,7 @@ package cloudauth
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,7 +40,7 @@ type session struct {
 	API      string    `json:"api"`
 	Issuer   string    `json:"issuer"`
 	ClientID string    `json:"clientId"`
-	Key      []byte    `json:"privateKey"`
+	KeyID    string    `json:"dpopJkt"`
 	Refresh  string    `json:"refreshToken"`
 	Access   string    `json:"accessToken"`
 	Expires  time.Time `json:"expiresAt"`
@@ -58,9 +56,16 @@ func (c Client) loginRequired() error {
 }
 
 func (c Client) Login(ctx context.Context, out io.Writer) error {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	data, file, err := c.store.EnsureDPoPKey(ctx, generateDPoPKey)
 	if err != nil {
-		return failure("Cannot create the Cloud session key.")
+		return err
+	}
+	key, err := parseDPoPKey(data)
+	if err != nil {
+		return failure("Cannot read the shared Cloud DPoP key. Check your credential storage.")
+	}
+	if file {
+		fmt.Fprintln(out, "Warning: Cloud credentials will be stored in encrypted files bound to this computer and user.")
 	}
 	if err := context.Cause(ctx); err != nil {
 		return err
@@ -69,7 +74,7 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := session{Profile: c.name, API: c.api, Issuer: c.issuer, ClientID: clientID, Key: x509.MarshalPKCS1PrivateKey(key)}
+	s := session{Profile: c.name, API: c.api, Issuer: c.issuer, ClientID: clientID, KeyID: thumbprint(&key.PublicKey)}
 	if err := c.exchange(ctx, key, form, &s); err != nil {
 		return err
 	}
@@ -98,7 +103,7 @@ func (c Client) read() (session, error) {
 	}
 	var s session
 	if json.Unmarshal(data, &s) != nil || s.Profile != c.name || s.API != c.api ||
-		s.Issuer != c.issuer || s.ClientID != clientID || len(s.Key) == 0 || !validToken(s.Refresh) || !validToken(s.Access) {
+		s.Issuer != c.issuer || s.ClientID != clientID || s.KeyID == "" || !validToken(s.Refresh) || !validToken(s.Access) {
 		return session{}, c.loginRequired()
 	}
 	return s, nil
@@ -124,8 +129,12 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 			token = AccessToken{Value: s.Access, ExpiresAt: s.Expires}
 			return nil, nil
 		}
-		key, err := x509.ParsePKCS1PrivateKey(s.Key)
+		data, err := c.store.ReadDPoPKey()
 		if err != nil {
+			return nil, err
+		}
+		key, err := parseDPoPKey(data)
+		if err != nil || thumbprint(&key.PublicKey) != s.KeyID {
 			return nil, c.loginRequired()
 		}
 		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.Refresh}}

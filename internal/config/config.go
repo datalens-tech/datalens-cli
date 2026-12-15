@@ -56,9 +56,10 @@ func (p Profile) RequiresOrganization() bool {
 }
 
 type Document struct {
-	Version        int                     `json:"version"`
-	CurrentProfile string                  `json:"currentProfile,omitempty"`
-	Profiles       map[string]SavedProfile `json:"profiles"`
+	Version           int                     `json:"version"`
+	CurrentProfile    string                  `json:"currentProfile,omitempty"`
+	CredentialStorage string                  `json:"credentialStorage,omitempty"`
+	Profiles          map[string]SavedProfile `json:"profiles"`
 }
 
 type Error struct {

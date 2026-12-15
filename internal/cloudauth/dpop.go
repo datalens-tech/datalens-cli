@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -19,6 +20,23 @@ func randomValue() string {
 	var b [32]byte
 	rand.Read(b[:])
 	return encode(b[:])
+}
+
+// Keyring entries must be text on all platforms.
+func generateDPoPKey() ([]byte, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, failure("Cannot create the Cloud session key.")
+	}
+	return base64.StdEncoding.AppendEncode(nil, x509.MarshalPKCS1PrivateKey(key)), nil
+}
+
+func parseDPoPKey(data []byte) (*rsa.PrivateKey, error) {
+	der, err := base64.StdEncoding.AppendDecode(nil, data)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParsePKCS1PrivateKey(der)
 }
 
 func publicJWK(key *rsa.PublicKey) map[string]string {

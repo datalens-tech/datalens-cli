@@ -14,18 +14,20 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/zalando/go-keyring"
+
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
+
+func init() { keyring.MockInit() }
 
 type transportFunc func(*http.Request) (*http.Response, error)
 
@@ -181,10 +183,16 @@ func TestLoginAndRefresh(t *testing.T) {
 	if err := c.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if files, err := filepath.Glob(filepath.Join(c.store.Dir, "session-*.json")); err != nil || len(files) != 1 {
-		t.Fatal("missing session")
-	} else if info, err := os.Stat(files[0]); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-		t.Fatal("unsafe session permissions")
+	if files, err := filepath.Glob(filepath.Join(c.store.Dir, "session-*.json")); err != nil || len(files) != 0 {
+		t.Fatal("unexpected plaintext session")
+	}
+	key, err := c.store.ReadDPoPKey()
+	if err != nil || len(key) == 0 || len(key) > 2560 {
+		t.Fatal("missing or oversized keyring entry")
+	}
+	data, err := c.store.ReadSession(c.name)
+	if err != nil || !bytes.Contains(data, []byte(params.Get("dpop_jkt"))) || bytes.Contains(data, key) || bytes.Contains(data, []byte("privateKey")) {
+		t.Fatal("expected only the key thumbprint in the session")
 	}
 	for i, want := range []string{"access1", "access2", "access3", "access3"} {
 		if got, err := c.Token(ctx); err != nil || got.Value != want || len(seen) != i+1 {
@@ -332,5 +340,68 @@ func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 	}
 	if token, err := c.Token(ctx); err == nil || token.Value != "" || !strings.Contains(err.Error(), "datalens auth login --profile=work") {
 		t.Fatal("accepted a corrupted session")
+	}
+}
+
+func TestProfilesShareKeyButNotSessions(t *testing.T) {
+	ctx := t.Context()
+	c := testClient(t)
+	p, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.Create(ctx, "personal", p); err != nil {
+		t.Fatal(err)
+	}
+	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, `{"access_token":"work","refresh_token":"secret","expires_in":3600}`), nil
+	})
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	other := New(c.store, "personal", p, transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, `{"access_token":"personal","refresh_token":"another","expires_in":3600}`), nil
+	}))
+	other.OpenBrowser = c.OpenBrowser
+	if err := other.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	work, err := c.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal, err := other.read()
+	if err != nil || personal.KeyID != work.KeyID || personal.Access != "personal" || work.Access != "work" {
+		t.Fatal("expected distinct tokens bound to one key")
+	}
+	if err := c.store.DeleteSession(ctx, c.name); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := c.store.ReadDPoPKey(); err != nil || len(data) == 0 {
+		t.Fatal("logout removed shared key")
+	}
+	if token, err := other.Token(ctx); err != nil || token.Value != "personal" {
+		t.Fatal("logout affected another profile")
+	}
+
+	// Simulate keyring reset followed by another sign-in. A stale session
+	// must never send a refresh token with the replacement key.
+	keyring.MockInit()
+	if err := c.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.UpdateSession(ctx, other.name, func(config.Profile) ([]byte, error) {
+		return json.Marshal(personal)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other.now = func() time.Time { return personal.Expires }
+	other.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("attempted refresh with the wrong DPoP key")
+		return nil, nil
+	})
+	var problem *output.Error
+	if _, err := other.Token(ctx); !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" {
+		t.Fatalf("expected a new sign-in, got %v", err)
 	}
 }

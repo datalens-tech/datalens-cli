@@ -142,9 +142,17 @@ datalens auth create-token --profile=browser --format=json --non-interactive
 
 `auth create-token` prints only the IAM token in text mode. JSON output contains `accessToken` and its RFC 3339 expiry, `expiresAt`. Keep this output private. The command uses only the selected Cloud OAuth session, ignores token environment variables, and rejects `--auth-token` and token commands. It reuses the saved IAM token when more than a minute remains and refreshes it otherwise. If sign-in is required in a script, the command exits with code 3 and leaves stdout empty. Run `datalens auth login` in a terminal for the same profile.
 
-**Keep the configuration directory private.** Each profile’s IAM token, refresh token and private DPoP key are stored together, unencrypted, in a separate `session-<hash>.json` next to `config.json`. On macOS and Linux, only the owner can read or write the session file. Anyone who copies it can use the session.
+#### Where Cloud credentials are stored
 
-Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, its authentication type and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Neither operation revokes tokens in IAM or changes other token sources.
+The CLI saves each browser profile’s IAM and refresh tokens in a separate system keyring entry. It uses Keychain on macOS, Credential Manager on Windows and Secret Service on Linux. Browser profiles in the same configuration directory share one RSA-2048 DPoP key, stored separately. The CLI needs this key for sign-in and refresh. It can reuse a cached IAM token without reading the key.
+
+If the system keyring is unavailable on first sign-in, the CLI warns you and uses encrypted files (`dpop-key.enc` and `session-<hash>.enc`) next to `config.json`. **Keep this directory private.** AES-GCM encryption uses a key derived from the machine ID and OS user ID. Anyone with both identifiers and the files can recover the credentials. Moving the directory can also make credentials inaccessible.
+
+The CLI records its choice in `credentialStorage` in `config.json` (`keyring` or `file`). If an existing keyring becomes unavailable or access is denied, unlock or restore it and retry. The CLI never switches storage automatically after setup.
+
+Use a separate `DATALENS_CONFIG_DIR` to test alongside older builds that reject the new `credentialStorage` field. If you used a development build with plaintext `session-<hash>.json` files, sign in again for each profile. The CLI ignores these files and removes each one after successful sign-in, logout or profile deletion.
+
+Run `datalens auth logout --profile=browser` to remove the local session and keep the profile, its authentication type and the schema. The next interactive request using browser authentication will offer sign-in again. Deleting the profile also removes its session. Both operations preserve the shared DPoP key. Neither operation revokes tokens in IAM or changes other token sources.
 
 Set `--oauth-endpoint` to the Cloud OAuth base URL. The CLI appends `/oauth/authorize` and `/oauth/token`. Use only trusted HTTPS endpoints. Changing the API or OAuth endpoint requires a new sign-in. For preproduction, supply all three addresses.
 

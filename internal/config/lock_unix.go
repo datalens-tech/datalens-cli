@@ -16,3 +16,6 @@ func tryLock(file *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// os.CreateTemp already uses 0600 on Unix.
+func restrictFile(string) error { return nil }

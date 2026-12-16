@@ -295,7 +295,8 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 }
 
 func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client, error) {
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
+	apiProfile := profile.Profile
+	if apiProfile.RequiresOrganization() && apiProfile.OrganizationID == "" {
 		org, err := config.NormalizeOrganizationID(a.options.LookupEnv("DATALENS_ORG_ID"))
 		if err != nil {
 			return api.Client{}, err
@@ -307,7 +308,7 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 				ExitCode: 2,
 			}
 		}
-		profile.OrganizationID = org
+		apiProfile.OrganizationID = org
 	}
 
 	token, err := a.resolveToken(cmd, profile)
@@ -316,7 +317,7 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 	}
 
 	return api.Client{
-		Profile:   profile.Profile,
+		Profile:   apiProfile,
 		Transport: a.options.Transport,
 		Token:     token,
 	}, nil

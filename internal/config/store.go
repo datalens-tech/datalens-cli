@@ -117,17 +117,17 @@ func readPrivateFile(path, label string) ([]byte, error) {
 		return nil, safeIO(err, "Cannot access the "+label+".")
 	}
 
-	f, err := os.Open(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot read the "+label+".")
 	}
-	defer f.Close()
-	opened, err := f.Stat()
+	defer file.Close()
+	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, failure("CONFIG_UNSAFE_PATH", "The "+label+" changed while opening it. Retry the command.")
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxConfigSize+1))
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot read the "+label+".")
 	}
@@ -272,13 +272,6 @@ func (d Document) CheckDeletable(name string) error {
 }
 
 func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) (empty bool, err error) {
-	var lock *os.File
-	defer func() {
-		if lock != nil {
-			lock.Close()
-		}
-	}()
-
 	err = s.mutate(ctx, func(doc *Document) error {
 		if err := doc.CheckDeletable(name); err != nil {
 			return err
@@ -288,10 +281,6 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		}
 
 		if doc.Profiles[name].AuthType == AuthBrowser {
-			lock, err = s.lockSession(ctx, name)
-			if err != nil {
-				return err
-			}
 			if err := s.removeSession(name, doc.CredentialStorage); err != nil {
 				return err
 			}

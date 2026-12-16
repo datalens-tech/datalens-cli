@@ -99,12 +99,12 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 		options = append(options, accountKey)
 	}
 
-	n, err := p.choice("How would you like to authenticate?", options...)
+	choice, err := p.choice("How would you like to authenticate?", options...)
 	if err != nil {
 		return "", "", err
 	}
 
-	switch options[n] {
+	switch options[choice] {
 	case browser:
 		profile.AuthType = config.AuthBrowser
 		return browser, "", nil
@@ -158,20 +158,22 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 	if err != nil {
 		return err
 	}
-	p := setupPrompt{ctx: ctx, in: bufio.NewScanner(a.options.In), out: a.options.Err}
-	n, err := p.choice("Choose your DataLens installation:", "Yandex Cloud", "Yandex Team", "On-premises", "On-premises (Stackland)")
+	prompt := setupPrompt{ctx: ctx, in: bufio.NewScanner(a.options.In), out: a.options.Err}
+	installationIndex, err := prompt.choice("Choose your DataLens installation:",
+		"Yandex Cloud", "Yandex Team", "On-premises", "On-premises (Stackland)",
+	)
 	if err != nil {
 		return err
 	}
-	profile := config.Profile{Installation: []string{"cloud", "yateam", "on-premises", "stackland"}[n]}
-	authentication, hint, err := p.auth(&profile)
+	profile := config.Profile{Installation: []string{"cloud", "yateam", "on-premises", "stackland"}[installationIndex]}
+	authentication, hint, err := prompt.auth(&profile)
 	if err != nil {
 		return err
 	}
 	if profile.Installation == "on-premises" || profile.Installation == "stackland" {
 		question := "DataLens UI endpoint (HTTPS URL): "
 		for {
-			profile.Endpoint, err = p.line(question)
+			profile.Endpoint, err = prompt.line(question)
 			if err != nil {
 				return err
 			}
@@ -182,7 +184,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		}
 	}
 	if profile.RequiresOrganization() {
-		profile.OrganizationID, err = p.line("Organization ID (Enter to use DATALENS_ORG_ID): ")
+		profile.OrganizationID, err = prompt.line("Organization ID (Enter to use DATALENS_ORG_ID): ")
 		if err != nil {
 			return err
 		}
@@ -201,7 +203,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		if defaultName != "" {
 			question = "Profile name [" + defaultName + "]: "
 		}
-		name, err := p.line(question)
+		name, err := prompt.line(question)
 		if err != nil {
 			return err
 		}
@@ -210,7 +212,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		}
 		defaultName = ""
 		if !config.ValidProfileName(name) {
-			if _, err := fmt.Fprintln(p.out, "Use a profile name with letters, digits, dots, underscores, or hyphens."); err != nil {
+			if _, err := fmt.Fprintln(prompt.out, "Use a profile name with letters, digits, dots, underscores, or hyphens."); err != nil {
 				return err
 			}
 			continue
@@ -220,12 +222,12 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 			return err
 		}
 		if _, exists := doc.Profiles[name]; exists {
-			if _, err := fmt.Fprintln(p.out, "A profile with this name already exists."); err != nil {
+			if _, err := fmt.Fprintln(prompt.out, "A profile with this name already exists."); err != nil {
 				return err
 			}
 			continue
 		}
-		apply, err := p.confirmProfile(name, profile, authentication)
+		apply, err := prompt.confirmProfile(name, profile, authentication)
 		if err != nil {
 			return err
 		}
@@ -235,7 +237,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		err = store.CreateAndUse(ctx, name, profile)
 		var problem *config.Error
 		if errors.As(err, &problem) && problem.Code == "PROFILE_EXISTS" {
-			if _, err = fmt.Fprintln(p.out, problem.Message); err != nil {
+			if _, err = fmt.Fprintln(prompt.out, problem.Message); err != nil {
 				return err
 			}
 			continue
@@ -263,7 +265,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		}
 
 		if err := a.login(ctx, saved); err != nil {
-			fmt.Fprintf(p.out, "To retry sign-in, run 'datalens auth login --profile=%s'.\n", name)
+			fmt.Fprintf(prompt.out, "To retry sign-in, run 'datalens auth login --profile=%s'.\n", name)
 			return err
 		}
 		return nil

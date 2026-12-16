@@ -220,13 +220,13 @@ func TestLakehouseLogsBrowserSignInWithoutCommandTimeout(t *testing.T) {
 
 func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
 	opts, store := setupOptions(t, "")
-	for name, p := range map[string]config.Profile{
+	for name, profile := range map[string]config.Profile{
 		"team":   {Installation: "yateam"},
 		"custom": {Installation: "cloud", AuthType: config.AuthManual},
 		"helper": {Installation: "cloud", TokenCommand: []string{"yc", "iam", "create-token"}},
 		"work":   {Installation: "cloud"},
 	} {
-		if err := store.Create(t.Context(), name, p); err != nil {
+		if err := store.Create(t.Context(), name, profile); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -312,6 +312,47 @@ func TestCloudAuthTypes(t *testing.T) {
 	}
 }
 
+func TestSignInKeepsAccountShownBeforeConfirmation(t *testing.T) {
+	ctx := t.Context()
+	opts, store := setupOptions(t, "")
+	opts.OutputsAreTerminals = true
+	if err := store.Create(ctx, "work", config.Profile{Installation: "cloud", SubjectID: "work-account"}); err != nil {
+		t.Fatal(err)
+	}
+
+	opts.In = readConfirmation(func(p []byte) (int, error) {
+		if _, err := store.Delete(ctx, "work", nil); err != nil {
+			t.Error(err)
+		}
+		if err := store.Create(ctx, "work", config.Profile{Installation: "cloud", SubjectID: "other-account"}); err != nil {
+			t.Error(err)
+		}
+		return copy(p, "\n"), io.EOF
+	})
+	opts.OpenBrowser = func(ctx context.Context, address string) error {
+		u, err := url.Parse(address)
+		if err != nil || u.Query().Get("yc_sub_hint") != "work-account" {
+			t.Error("sign-in switched accounts after confirmation")
+		}
+		return browserCallback("code=secret-code")(ctx, address)
+	}
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return schemaResponse(`{"sub":"work-account"}`), nil
+		}
+		return schemaResponse(`{"access_token":"initial","refresh_token":"refresh","expires_in":3600}`), nil
+	})
+
+	result := execute(ctx, opts, "auth", "create-token")
+	if result.code == 0 || result.stdout != "" || !strings.Contains(result.stderr, savedSubject) ||
+		!strings.Contains(result.stderr, "profile changed") {
+		t.Fatal(result)
+	}
+	if data, err := store.ReadSession("work"); err != nil || data != nil {
+		t.Fatal("sign-in saved a session for the replacement profile")
+	}
+}
+
 func TestBrowserSignInAndCreateToken(t *testing.T) {
 	for _, refreshError := range []string{"invalid_grant", "invalid_token"} {
 		t.Run(refreshError, func(t *testing.T) {
@@ -323,7 +364,7 @@ func TestBrowserSignInAndCreateToken(t *testing.T) {
 func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	env := map[string]string{"DATALENS_CONFIG_DIR": filepath.Join(t.TempDir(), "config")}
+	env := map[string]string{"DATALENS_CONFIG_DIR": filepath.Join(t.TempDir(), "config"), "DATALENS_ORG_ID": "org"}
 	opts := testOptions(env)
 	opts.IsTerminal = func(io.Reader) bool { return true }
 	opts.OutputsAreTerminals = true
@@ -334,7 +375,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	}
 	run := func(args ...string) execution { return execute(ctx, opts, args...) }
 
-	if r := run("profiles", "create", "work", "--auth-type=browser", "--organization=org"); r.code != 0 {
+	if r := run("profiles", "create", "work", "--auth-type=browser"); r.code != 0 {
 		t.Fatal(r)
 	}
 	if r := run("rpc", "getWorkbook"); r.code != 2 || !strings.Contains(r.stderr, "workbookId") {
@@ -404,7 +445,8 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 		}
 
 		calls++
-		if r.URL.Path != "/rpc/getTenantDetails" || r.Header.Get("Authorization") != "Bearer initial" {
+		if r.URL.Path != "/rpc/getTenantDetails" || r.Header.Get("Authorization") != "Bearer initial" ||
+			r.Header.Get("x-dl-org-id") != "org" {
 			t.Fatal("unexpected RPC")
 		}
 		return schemaResponse(`{"ok":true}`), nil
@@ -425,32 +467,35 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	expire := func() {
 		t.Helper()
 		store := config.Store{Dir: env["DATALENS_CONFIG_DIR"]}
-		err := store.UpdateSession(ctx, "work", func(config.Profile) ([]byte, error) {
-			data, err := store.ReadSession("work")
-			if err != nil {
-				return nil, err
-			}
-			var s map[string]any
-			if err := json.Unmarshal(data, &s); err != nil {
-				return nil, err
-			}
-			s["expiresAt"] = time.Now().Add(-time.Hour)
-			return json.Marshal(s)
-		})
+		data, err := store.ReadSession("work")
 		if err != nil {
+			t.Fatal(err)
+		}
+		session := document(t, string(data))
+		session["expiresAt"] = time.Now().Add(-time.Hour)
+		data, err = json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := doc.Profiles["work"].Profile
+		if err := store.SaveSession(ctx, "work", profile, profile.SubjectID, data); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	expire()
-	r := run("auth", "create-token", "--format=json", "--non-interactive")
-	if r.code != 0 || r.stderr != "" {
-		t.Fatal(r)
+	result := run("auth", "create-token", "--format=json", "--non-interactive")
+	if result.code != 0 || result.stderr != "" {
+		t.Fatal(result)
 	}
-	got := document(t, r.stdout)
-	exp, err := time.Parse(time.RFC3339, got["expiresAt"].(string))
-	if len(got) != 2 || got["accessToken"] != "renewed" || err != nil || time.Until(exp) < 59*time.Minute {
-		t.Fatal(r)
+	got := document(t, result.stdout)
+	expiresAt, err := time.Parse(time.RFC3339, got["expiresAt"].(string))
+	if len(got) != 2 || got["accessToken"] != "renewed" || err != nil || time.Until(expiresAt) < 59*time.Minute {
+		t.Fatal(result)
 	}
 
 	expire()

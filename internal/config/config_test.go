@@ -673,8 +673,8 @@ func TestInvalidProfilesAreIsolatedAndPreserved(t *testing.T) {
 
 func TestAuthenticationDefaults(t *testing.T) {
 	for _, installation := range []string{"cloud", "yateam", "on-premises", "stackland"} {
-		p := Profile{Installation: installation, Endpoint: "https://ui.example.org"}
-		got, err := NormalizeProfile(p)
+		profile := Profile{Installation: installation, Endpoint: "https://ui.example.org"}
+		got, err := NormalizeProfile(profile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +687,7 @@ func TestAuthenticationDefaults(t *testing.T) {
 		}
 
 		for _, authType := range []string{AuthManual, AuthTokenCommand} {
-			explicit := p
+			explicit := profile
 			explicit.AuthType = authType
 			if authType == AuthTokenCommand {
 				explicit.TokenCommand = []string{"tool"}
@@ -698,20 +698,20 @@ func TestAuthenticationDefaults(t *testing.T) {
 			}
 		}
 
-		p.AuthType = AuthManual
-		p.ServiceAccount = &ServiceAccount{ID: "svc", KeyID: "kid", PrivateKeyFile: "file.pem"}
-		_, err = NormalizeProfile(p)
+		profile.AuthType = AuthManual
+		profile.ServiceAccount = &ServiceAccount{ID: "svc", KeyID: "kid", PrivateKeyFile: "file.pem"}
+		_, err = NormalizeProfile(profile)
 		requireCode(t, err, "PROFILE_INVALID")
 	}
 }
 
 func TestSubjectIDRequiresCloudBrowserProfile(t *testing.T) {
-	for _, p := range []Profile{
+	for _, profile := range []Profile{
 		{Installation: "cloud", AuthType: AuthManual, SubjectID: "account-1"},
 		{Installation: "yateam", SubjectID: "account-1"},
 		{Installation: "cloud", AuthType: AuthBrowser, SubjectID: "account\n1"},
 	} {
-		_, err := NormalizeProfile(p)
+		_, err := NormalizeProfile(profile)
 		requireCode(t, err, "PROFILE_INVALID")
 	}
 }

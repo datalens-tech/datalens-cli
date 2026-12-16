@@ -16,24 +16,22 @@ import (
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
-const clientID = "yc.oauth.public-sdk"
+const clientID = "yc.oauth.datalens-public-api"
 
 type Client struct {
 	store       config.Store
 	name        string
-	api         string
-	issuer      string
+	profile     config.Profile
 	transport   http.RoundTripper
 	OpenBrowser func(context.Context, string) error
 	now         func() time.Time
 }
 
-func New(store config.Store, name string, p config.Profile, transport http.RoundTripper) *Client {
+func New(store config.Store, name string, profile config.Profile, transport http.RoundTripper) *Client {
 	return &Client{
 		store:     store,
 		name:      name,
-		api:       p.RPCBaseURL(),
-		issuer:    p.OAuthEndpoint,
+		profile:   profile,
 		transport: transport,
 		now:       time.Now,
 	}
@@ -63,8 +61,8 @@ func (c Client) loginRequired() error {
 	}
 }
 
-func (c Client) Login(ctx context.Context, out io.Writer) error {
-	data, file, err := c.store.EnsureDPoPKey(ctx, generateDPoPKey)
+func (c *Client) Login(ctx context.Context, out io.Writer) error {
+	data, err := c.store.EnsureDPoPKey(ctx, generateDPoPKey)
 	if err != nil {
 		return err
 	}
@@ -72,81 +70,67 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return failure("Cannot read the shared Cloud DPoP key. Check your credential storage.")
 	}
-	if file {
-		fmt.Fprintln(out, "Warning: Cloud credentials will be stored in encrypted files bound to this computer and user.")
-	}
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 
-	profile, err := c.currentProfile()
-	if err != nil {
-		return err
-	}
-	if !c.matchesProfile(profile) {
-		return failure("The profile changed. Review its settings and retry.")
-	}
-
-	form, err := c.authorize(ctx, &key.PublicKey, profile.SubjectID, out)
+	form, err := c.authorizeInBrowser(ctx, &key.PublicKey, out)
 	if err != nil {
 		return err
 	}
 
-	s := session{
+	newSession := session{
 		Profile:  c.name,
-		API:      c.api,
-		Issuer:   c.issuer,
+		API:      c.profile.RPCBaseURL(),
+		Issuer:   c.profile.OAuthEndpoint,
 		ClientID: clientID,
 		KeyID:    thumbprint(&key.PublicKey),
 	}
-	if err := c.exchange(ctx, key, form, &s); err != nil {
+	if err := c.exchange(ctx, key, form, &newSession); err != nil {
 		return err
 	}
-	if s.Refresh == "" {
-		return failure("Cloud IAM did not issue a refresh token. Check organization key policies, offline access and refresh token quotas, or use a ready IAM token.")
+	if newSession.Refresh == "" {
+		return failure("Cloud IAM did not issue a refresh token. Check IAM refresh token quotas.")
 	}
 
-	s.SubjectID, err = c.userInfo(ctx, s.Access)
+	newSession.SubjectID, err = c.userInfo(ctx, newSession.Access)
 	if err != nil {
 		return err
 	}
-	if profile.SubjectID != "" && s.SubjectID != profile.SubjectID {
+	if c.profile.SubjectID != "" && newSession.SubjectID != c.profile.SubjectID {
 		return failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
 	}
 
-	encoded, err := json.Marshal(s)
+	if err := c.saveSession(ctx, newSession); err != nil {
+		return err
+	}
+	c.profile.SubjectID = newSession.SubjectID
+	return nil
+}
+
+func (c Client) saveSession(ctx context.Context, current session) error {
+	encoded, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
-	return c.store.SaveLogin(ctx, c.name, profile, s.SubjectID, encoded)
-}
-
-func (c Client) matchesProfile(p config.Profile) bool {
-	return p.AuthType == config.AuthBrowser && p.OAuthEndpoint == c.issuer && p.RPCBaseURL() == c.api
-}
-
-func (c Client) currentProfile() (config.Profile, error) {
-	doc, err := c.store.Load()
-	if err != nil {
-		return config.Profile{}, err
-	}
-	_, p, err := config.Resolve(doc, c.name, "")
-	return p, err
+	return c.store.SaveSession(ctx, c.name, c.profile, current.SubjectID, encoded)
 }
 
 func (c Client) currentSession(ctx context.Context) (session, error) {
 	if err := context.Cause(ctx); err != nil {
 		return session{}, err
 	}
-	p, err := c.currentProfile()
+	doc, err := c.store.Load()
 	if err != nil {
 		return session{}, err
 	}
-	return c.readSession(ctx, p)
-}
+	_, profile, err := config.Resolve(doc, c.name, "")
+	if err != nil {
+		return session{}, err
+	}
 
-func (c Client) readSession(ctx context.Context, p config.Profile) (session, error) {
-	if !c.matchesProfile(p) {
+	if profile.AuthType != config.AuthBrowser || profile.SubjectID != c.profile.SubjectID ||
+		profile.OAuthEndpoint != c.profile.OAuthEndpoint || profile.RPCBaseURL() != c.profile.RPCBaseURL() {
 		return session{}, failure("The profile changed. Review its settings and retry.")
 	}
 
@@ -157,18 +141,18 @@ func (c Client) readSession(ctx context.Context, p config.Profile) (session, err
 	if err != nil {
 		return session{}, err
 	}
-	if data == nil || p.SubjectID == "" {
+	if data == nil || profile.SubjectID == "" {
 		return session{}, c.loginRequired()
 	}
 
-	var s session
-	if json.Unmarshal(data, &s) != nil ||
-		s.Profile != c.name || s.SubjectID != p.SubjectID || s.API != c.api ||
-		s.Issuer != c.issuer || s.ClientID != clientID || s.KeyID == "" ||
-		!validToken(s.Refresh) || !validToken(s.Access) {
+	var saved session
+	if json.Unmarshal(data, &saved) != nil ||
+		saved.Profile != c.name || saved.SubjectID != profile.SubjectID || saved.API != profile.RPCBaseURL() ||
+		saved.Issuer != profile.OAuthEndpoint || saved.ClientID != clientID || saved.KeyID == "" ||
+		!validToken(saved.Refresh) || !validToken(saved.Access) {
 		return session{}, c.loginRequired()
 	}
-	return s, nil
+	return saved, nil
 }
 
 type AccessToken struct {
@@ -185,66 +169,55 @@ func (s session) accessToken() AccessToken {
 }
 
 func (c Client) Token(ctx context.Context) (AccessToken, error) {
-	s, err := c.currentSession(ctx)
+	current, err := c.currentSession(ctx)
 	if err != nil {
 		return AccessToken{}, err
 	}
-	if s.fresh(c.now()) {
-		return s.accessToken(), nil
+	if current.fresh(c.now()) {
+		return current.accessToken(), nil
 	}
 
-	var token AccessToken
-	err = c.store.UpdateSession(ctx, c.name, func(p config.Profile) ([]byte, error) {
-		// Another process may have refreshed or removed the session while we waited.
-		s, err := c.readSession(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		if s.fresh(c.now()) {
-			token = s.accessToken()
-			return nil, nil
-		}
-
-		data, err := c.store.ReadDPoPKey()
-		if err != nil {
-			return nil, err
-		}
-		key, err := parseDPoPKey(data)
-		if err != nil || thumbprint(&key.PublicKey) != s.KeyID {
-			return nil, c.loginRequired()
-		}
-
-		form := url.Values{
-			"grant_type":    {"refresh_token"},
-			"refresh_token": {s.Refresh},
-		}
-		if err := c.exchange(ctx, key, form, &s); err != nil {
-			return nil, err
-		}
-
-		token = s.accessToken()
-		return json.Marshal(s)
-	})
+	data, err := c.store.ReadDPoPKey()
 	if err != nil {
 		return AccessToken{}, err
 	}
-	return token, nil
+	key, err := parseDPoPKey(data)
+	if err != nil || thumbprint(&key.PublicKey) != current.KeyID {
+		return AccessToken{}, c.loginRequired()
+	}
+
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {current.Refresh},
+	}
+	if err := c.exchange(ctx, key, form, &current); err != nil {
+		return AccessToken{}, err
+	}
+
+	// IAM may have invalidated the old refresh token before cancellation.
+	if err := c.saveSession(context.WithoutCancel(ctx), current); err != nil {
+		return AccessToken{}, err
+	}
+	if err := context.Cause(ctx); err != nil {
+		return AccessToken{}, err
+	}
+	return current.accessToken(), nil
 }
 
 func validToken(s string) bool {
 	return s != "" && len(s) <= 64<<10 && !strings.ContainsFunc(s, func(r rune) bool { return r < '!' || r > '~' })
 }
 
-func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Values, s *session) error {
-	target := c.issuer + "/oauth/token"
+func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Values, targetSession *session) error {
+	tokenURL := c.profile.OAuthEndpoint + "/oauth/token"
 	now := c.now()
-	jwt, err := proof(key, target, now)
+	jwt, err := proof(key, tokenURL, now)
 	if err != nil {
 		return failure("Cannot sign the Cloud token request.")
 	}
 
 	form.Set("client_id", clientID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return failure("Cannot create the Cloud token request.")
 	}
@@ -275,16 +248,16 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 		return failure("Cloud IAM returned an invalid token response.")
 	}
 
-	s.Access = reply.Access
-	s.Expires = now.Add(time.Duration(reply.ExpiresIn) * time.Second)
+	targetSession.Access = reply.Access
+	targetSession.Expires = now.Add(time.Duration(reply.ExpiresIn) * time.Second)
 	if reply.Refresh != "" {
-		s.Refresh = reply.Refresh
+		targetSession.Refresh = reply.Refresh
 	}
 	return nil
 }
 
 func (c Client) userInfo(ctx context.Context, access string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.issuer+"/oauth/userinfo", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.profile.OAuthEndpoint+"/oauth/userinfo", nil)
 	if err != nil {
 		return "", failure("Cannot create the Cloud user info request.")
 	}

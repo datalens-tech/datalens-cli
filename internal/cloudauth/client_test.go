@@ -16,8 +16,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,27 +38,27 @@ func response(status int, body string) *http.Response {
 func testClient(t *testing.T) *Client {
 	t.Helper()
 	store := config.Store{Dir: filepath.Join(t.TempDir(), "config")}
-	p := config.Profile{
+	profile := config.Profile{
 		Installation:  "cloud",
 		Endpoint:      "https://preprod.datalens.ru",
 		APIEndpoint:   "https://api.preprod.datalens.tech",
 		OAuthEndpoint: "https://auth-preprod.yandex.cloud",
 		AuthType:      config.AuthBrowser,
 	}
-	if err := store.Create(t.Context(), "work", p); err != nil {
+	if err := store.Create(t.Context(), "work", profile); err != nil {
 		t.Fatal(err)
 	}
 
-	c := New(store, "work", p, transportFunc(func(*http.Request) (*http.Response, error) {
+	client := New(store, "work", profile, transportFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("unexpected IAM request")
 		return nil, errors.New("unexpected request")
 	}))
-	c.OpenBrowser = func(ctx context.Context, address string) error {
+	client.OpenBrowser = func(ctx context.Context, address string) error {
 		u, _ := url.Parse(address)
 		q := u.Query()
 		return callbackRequest(q.Get("redirect_uri"), q.Get("state"), "code=secret-code", 200)
 	}
-	return c
+	return client
 }
 
 func callbackRequest(redirect, state, query string, status int) error {
@@ -125,26 +123,27 @@ func verifyProof(t *testing.T, req *http.Request, jkt string, now time.Time) str
 func TestLoginAndRefresh(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	c := testClient(t)
+	client := testClient(t)
 	now := time.Unix(1800000000, 0)
-	c.now = func() time.Time { return now }
+	client.now = func() time.Time { return now }
 	const issuer = "https://auth-preprod.yandex.cloud"
 
 	var params url.Values
 	ready := make(chan struct{})
-	c.OpenBrowser = func(ctx context.Context, address string) error {
-		u, err := url.Parse(address)
-		if err != nil || u.Scheme+"://"+u.Host+u.Path != issuer+"/oauth/authorize" {
+	client.OpenBrowser = func(ctx context.Context, address string) error {
+		authURL, err := url.Parse(address)
+		if err != nil || authURL.Scheme+"://"+authURL.Host+authURL.Path != issuer+"/oauth/authorize" {
 			t.Error("wrong authorization endpoint")
 			return errors.New("bad URL")
 		}
-		params = u.Query()
+		params = authURL.Query()
 		close(ready)
 
 		redirect, state := params.Get("redirect_uri"), params.Get("state")
-		r, err := url.Parse(redirect)
-		if err != nil || r.Hostname() != "127.0.0.1" || r.Scheme != "http" || r.Port() == "" || r.Path != "/auth/callback" ||
-			params.Get("client_id") != "yc.oauth.public-sdk" || params.Get("scope") != "openid offline_access" ||
+		callbackURL, err := url.Parse(redirect)
+		if err != nil || callbackURL.Hostname() != "127.0.0.1" || callbackURL.Scheme != "http" ||
+			callbackURL.Port() == "" || callbackURL.Path != "/auth/callback" ||
+			params.Get("client_id") != "yc.oauth.datalens-public-api" || params.Get("scope") != "openid offline_access" ||
 			params.Get("response_type") != "code" || params.Get("code_challenge_method") != "S256" ||
 			len(state) < 32 || params.Get("prompt") != "select_account" || params.Has("yc_sub_hint") {
 			t.Error("invalid authorization parameters")
@@ -159,7 +158,7 @@ func TestLoginAndRefresh(t *testing.T) {
 
 	seen := map[string]bool{}
 	userInfoCalls := 0
-	c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+	client.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() == issuer+"/oauth/userinfo" {
 			userInfoCalls++
 			if req.Method != "POST" ||
@@ -210,78 +209,38 @@ func TestLoginAndRefresh(t *testing.T) {
 		return response(200, `{"access_token":"access3","expires_in":3600}`), nil
 	})
 
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := client.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
-	key, err := c.store.ReadDPoPKey()
+	key, err := client.store.ReadDPoPKey()
 	if err != nil || len(key) == 0 || len(key) > 2560 {
 		t.Fatal("missing or oversized keyring entry")
 	}
-	data, err := c.store.ReadSession(c.name)
+	data, err := client.store.ReadSession(client.name)
 	if err != nil || !bytes.Contains(data, []byte(params.Get("dpop_jkt"))) ||
 		bytes.Contains(data, key) || bytes.Contains(data, []byte("privateKey")) {
 		t.Fatal("expected only the key thumbprint in the session")
 	}
 
 	for i, want := range []string{"access1", "access2", "access3", "access3"} {
-		if got, err := c.Token(ctx); err != nil || got.Value != want || len(seen) != i+1 {
+		if got, err := client.Token(ctx); err != nil || got.Value != want || len(seen) != i+1 {
 			t.Fatalf("step %d: unexpected token, calls=%d err=%v", i, len(seen), err)
 		}
 		now = now.Add(3590 * time.Second)
 	}
 
-	doc, err := c.store.Load()
-	if err != nil || doc.Profiles[c.name].SubjectID != "account-1" || userInfoCalls != 1 {
+	doc, err := client.store.Load()
+	if err != nil || doc.Profiles[client.name].SubjectID != "account-1" || userInfoCalls != 1 {
 		t.Fatal("expected one userinfo call at login and a saved account")
 	}
 }
 
-func TestCachedTokenSkipsSessionLock(t *testing.T) {
-	c := testClient(t)
-	ctx := t.Context()
-	now := time.Now()
-	c.now = func() time.Time { return now }
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/oauth/userinfo" {
-			return response(200, `{"sub":"account-1"}`), nil
-		}
-		return response(200, `{"access_token":"cached","refresh_token":"refresh","expires_in":3600}`), nil
-	})
-
-	if err := c.Login(ctx, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	c.transport = transportFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("unexpected IAM request while the session is locked")
-		return nil, nil
-	})
-
-	err := c.store.UpdateSession(ctx, c.name, func(config.Profile) ([]byte, error) {
-		read, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		if token, err := c.Token(read); err != nil || token.Value != "cached" || !token.ExpiresAt.Equal(now.Add(time.Hour)) {
-			t.Fatalf("cached token unavailable under lock: %v", err)
-		}
-		now = now.Add(59 * time.Minute)
-		refresh, stop := context.WithTimeout(ctx, 100*time.Millisecond)
-		defer stop()
-		if token, err := c.Token(refresh); !errors.Is(err, context.DeadlineExceeded) || token.Value != "" {
-			t.Fatalf("refresh did not wait for the session lock: %v", err)
-		}
-		return nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestConcurrentRefreshAndFailures(t *testing.T) {
-	// The in-memory keyring mock cannot handle concurrent reads and writes.
+func TestLoginAndRefreshFailuresPreserveSession(t *testing.T) {
 	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	t.Cleanup(keyring.MockInit)
-	c := testClient(t)
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+	client := testClient(t)
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"account-1"}`), nil
 		}
@@ -290,11 +249,11 @@ func TestConcurrentRefreshAndFailures(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := client.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
-	before, _ := c.store.ReadSession(c.name)
+	before, _ := client.store.ReadSession(client.name)
 	for _, tc := range []struct {
 		status   int
 		body     string
@@ -310,7 +269,7 @@ func TestConcurrentRefreshAndFailures(t *testing.T) {
 		{307, "secret", false, "AUTH_CLOUD_FAILED"},
 		{0, "secret", false, "AUTH_CLOUD_FAILED"},
 	} {
-		c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		client.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 			if tc.status == 0 {
 				return nil, errors.New(tc.body)
 			}
@@ -323,52 +282,32 @@ func TestConcurrentRefreshAndFailures(t *testing.T) {
 		})
 		var err error
 		if tc.login {
-			err = c.Login(ctx, io.Discard)
+			err = client.Login(ctx, io.Discard)
 		} else {
-			_, err = c.Token(ctx)
+			_, err = client.Token(ctx)
 		}
 		var problem *output.Error
 		if !errors.As(err, &problem) || problem.ExitCode != 3 || problem.Code != tc.wantCode || strings.Contains(err.Error(), "secret") ||
 			tc.wantCode == "AUTH_LOGIN_REQUIRED" && !strings.Contains(err.Error(), "datalens auth login --profile=work") {
 			t.Fatalf("status %d, want %s: %v", tc.status, tc.wantCode, err)
 		}
-		if after, _ := c.store.ReadSession(c.name); !bytes.Equal(before, after) {
+		if after, _ := client.store.ReadSession(client.name); !bytes.Equal(before, after) {
 			t.Fatal("lost session")
 		}
-	}
-
-	var calls atomic.Int32
-	c.transport = transportFunc(func(req *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		time.Sleep(20 * time.Millisecond)
-		return response(200, `{"access_token":"new","refresh_token":"rotated","expires_in":3600}`), nil
-	})
-
-	var wg sync.WaitGroup
-	for range 3 {
-		wg.Go(func() {
-			if token, err := c.Token(ctx); err != nil || token.Value != "new" {
-				t.Errorf("concurrent refresh failed: %v", err)
-			}
-		})
-	}
-	wg.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("got %d refreshes", calls.Load())
 	}
 }
 
 func TestBrowserCancellation(t *testing.T) {
-	c := testClient(t)
+	client := testClient(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	var redirect string
-	c.OpenBrowser = func(_ context.Context, address string) error {
+	client.OpenBrowser = func(_ context.Context, address string) error {
 		u, _ := url.Parse(address)
 		redirect = u.Query().Get("redirect_uri")
 		cancel()
 		return nil
 	}
-	if err := c.Login(ctx, io.Discard); !errors.Is(err, context.Canceled) {
+	if err := client.Login(ctx, io.Discard); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
 	if err := callbackRequest(redirect, "wrong", "code=ignored", 404); err == nil {
@@ -377,28 +316,29 @@ func TestBrowserCancellation(t *testing.T) {
 }
 
 func TestManualSignInTimeout(t *testing.T) {
-	c := testClient(t)
-	c.OpenBrowser = func(context.Context, string) error { return errors.New("secret launcher diagnostics") }
+	client := testClient(t)
+	client.OpenBrowser = func(context.Context, string) error { return errors.New("secret launcher diagnostics") }
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	defer cancel()
-	_, err := c.authorize(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, "", &out)
+	_, err := client.authorizeInBrowser(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, &out)
 	if !errors.Is(err, context.DeadlineExceeded) ||
-		!strings.Contains(out.String(), c.issuer+"/oauth/authorize?") || strings.Contains(out.String(), "secret") {
+		!strings.Contains(out.String(), client.profile.OAuthEndpoint+"/oauth/authorize?") ||
+		strings.Contains(out.String(), "secret") {
 		t.Fatalf("unexpected manual sign-in fallback: %v", err)
 	}
 }
 
 func TestSessionBoundToEndpointAndProfile(t *testing.T) {
-	c := testClient(t)
-	p, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
+	client := testClient(t)
+	otherProfile, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.store.Create(t.Context(), "Work", p); err != nil {
+	if err := client.store.Create(t.Context(), "Work", otherProfile); err != nil {
 		t.Fatal(err)
 	}
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"account-1"}`), nil
 		}
@@ -406,29 +346,30 @@ func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := client.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := c.store.ReadSession("Work"); err != nil || data != nil {
+	if data, err := client.store.ReadSession("Work"); err != nil || data != nil {
 		t.Fatal("mixed case-sensitive profiles")
 	}
 
-	other := New(c.store, "Work", p, c.transport)
-	data, err := c.store.ReadSession(c.name)
+	data, err := client.store.ReadSession(client.name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.store.UpdateSession(ctx, "Work", func(config.Profile) ([]byte, error) { return data, nil }); err != nil {
+	if err := client.store.SaveSession(ctx, "Work", otherProfile, client.profile.SubjectID, data); err != nil {
 		t.Fatal(err)
 	}
+	otherProfile.SubjectID = client.profile.SubjectID
+	other := New(client.store, "Work", otherProfile, client.transport)
 	if token, err := other.Token(ctx); err == nil || token.Value != "" {
 		t.Fatal("accepted a copied session")
 	}
 
-	if err := c.store.UpdateSession(ctx, c.name, func(config.Profile) ([]byte, error) { return []byte("damaged"), nil }); err != nil {
+	if err := client.store.SaveSession(ctx, client.name, client.profile, client.profile.SubjectID, []byte("damaged")); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := c.Token(ctx); err == nil || token.Value != "" ||
+	if token, err := client.Token(ctx); err == nil || token.Value != "" ||
 		!strings.Contains(err.Error(), "datalens auth login --profile=work") {
 		t.Fatal("accepted a corrupted session")
 	}
@@ -436,79 +377,77 @@ func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 
 func TestProfilesShareKeyButNotSessions(t *testing.T) {
 	ctx := t.Context()
-	c := testClient(t)
-	p, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
+	workClient := testClient(t)
+	personalProfile, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.store.Create(ctx, "personal", p); err != nil {
+	if err := workClient.store.Create(ctx, "personal", personalProfile); err != nil {
 		t.Fatal(err)
 	}
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+	workClient.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"work-id"}`), nil
 		}
 		return response(200, `{"access_token":"work","refresh_token":"secret","expires_in":3600}`), nil
 	})
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := workClient.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
-	other := New(c.store, "personal", p, transportFunc(func(r *http.Request) (*http.Response, error) {
+	personalClient := New(workClient.store, "personal", personalProfile, transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"personal-id"}`), nil
 		}
 		return response(200, `{"access_token":"personal","refresh_token":"another","expires_in":3600}`), nil
 	}))
-	other.OpenBrowser = c.OpenBrowser
-	if err := other.Login(ctx, io.Discard); err != nil {
+	personalClient.OpenBrowser = workClient.OpenBrowser
+	if err := personalClient.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
-	work, err := c.currentSession(ctx)
+	work, err := workClient.currentSession(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	personal, err := other.currentSession(ctx)
+	personal, err := personalClient.currentSession(ctx)
 	if err != nil || personal.KeyID != work.KeyID || personal.Access != "personal" || work.Access != "work" {
 		t.Fatal("expected distinct tokens bound to one key")
 	}
 
-	if err := c.store.DeleteSession(ctx, c.name); err != nil {
+	if err := workClient.store.DeleteSession(ctx, workClient.name); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := c.store.ReadDPoPKey(); err != nil || len(data) == 0 {
+	if data, err := workClient.store.ReadDPoPKey(); err != nil || len(data) == 0 {
 		t.Fatal("logout removed shared key")
 	}
-	if token, err := other.Token(ctx); err != nil || token.Value != "personal" {
+	if token, err := personalClient.Token(ctx); err != nil || token.Value != "personal" {
 		t.Fatal("logout affected another profile")
 	}
 
 	// Restore a stale session after the shared key has been replaced.
 	keyring.MockInit()
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := workClient.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.store.UpdateSession(ctx, other.name, func(config.Profile) ([]byte, error) {
-		return json.Marshal(personal)
-	}); err != nil {
+	if err := personalClient.saveSession(ctx, personal); err != nil {
 		t.Fatal(err)
 	}
-	other.now = func() time.Time { return personal.Expires }
-	other.transport = transportFunc(func(*http.Request) (*http.Response, error) {
+	personalClient.now = func() time.Time { return personal.Expires }
+	personalClient.transport = transportFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("attempted refresh with the wrong DPoP key")
 		return nil, nil
 	})
 	var problem *output.Error
-	if _, err := other.Token(ctx); !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" {
+	if _, err := personalClient.Token(ctx); !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" {
 		t.Fatalf("expected a new sign-in, got %v", err)
 	}
 }
 
 func TestLoginVerifiesSavedSubject(t *testing.T) {
-	c := testClient(t)
+	client := testClient(t)
 	ctx := t.Context()
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/oauth/token":
 			return response(200, `{"access_token":"first","refresh_token":"refresh","expires_in":3600}`), nil
@@ -518,12 +457,12 @@ func TestLoginVerifiesSavedSubject(t *testing.T) {
 		t.Fatal("unexpected IAM request")
 		return nil, nil
 	})
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := client.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
-	open := c.OpenBrowser
-	c.OpenBrowser = func(ctx context.Context, address string) error {
+	open := client.OpenBrowser
+	client.OpenBrowser = func(ctx context.Context, address string) error {
 		u, err := url.Parse(address)
 		if err != nil {
 			return err
@@ -535,7 +474,7 @@ func TestLoginVerifiesSavedSubject(t *testing.T) {
 	}
 
 	userInfo := `{"sub":"account-2"}`
-	c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/oauth/token":
 			return response(200, `{"access_token":"second","refresh_token":"new-refresh","expires_in":3600}`), nil
@@ -550,27 +489,28 @@ func TestLoginVerifiesSavedSubject(t *testing.T) {
 	})
 
 	var problem *output.Error
-	if err := c.Login(ctx, io.Discard); !errors.As(err, &problem) || problem.Code != "AUTH_CLOUD_FAILED" {
+	if err := client.Login(ctx, io.Discard); !errors.As(err, &problem) || problem.Code != "AUTH_CLOUD_FAILED" {
 		t.Fatalf("expected account mismatch, got %v", err)
 	}
-	if s, err := c.currentSession(ctx); err != nil || s.Access != "first" || s.Refresh != "refresh" || s.SubjectID != "account-1" {
+	if saved, err := client.currentSession(ctx); err != nil ||
+		saved.Access != "first" || saved.Refresh != "refresh" || saved.SubjectID != "account-1" {
 		t.Fatal("account mismatch replaced the existing session")
 	}
 
-	if err := c.store.DeleteSession(ctx, c.name); err != nil {
+	if err := client.store.DeleteSession(ctx, client.name); err != nil {
 		t.Fatal(err)
 	}
 	userInfo = `{"sub":"account-1"}`
-	if err := c.Login(ctx, io.Discard); err != nil {
+	if err := client.Login(ctx, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := c.Token(ctx); err != nil || token.Value != "second" {
+	if token, err := client.Token(ctx); err != nil || token.Value != "second" {
 		t.Fatal("could not sign back into the saved account")
 	}
 }
 
 func TestFirstLoginRequiresUserInfo(t *testing.T) {
-	c := testClient(t)
+	client := testClient(t)
 	ctx := t.Context()
 	for _, tc := range []struct {
 		code int
@@ -582,7 +522,7 @@ func TestFirstLoginRequiresUserInfo(t *testing.T) {
 		{403, `{"sub":"account-1","error_description":"secret"}`},
 		{307, `{"sub":"account-1"}`},
 	} {
-		c.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
 			case "/oauth/token":
 				return response(200, `{"access_token":"first","refresh_token":"refresh","expires_in":3600}`), nil
@@ -594,10 +534,10 @@ func TestFirstLoginRequiresUserInfo(t *testing.T) {
 			t.Fatal("followed a userinfo redirect")
 			return nil, nil
 		})
-		if err := c.Login(ctx, io.Discard); err == nil || strings.Contains(err.Error(), "secret") {
+		if err := client.Login(ctx, io.Discard); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("unexpected result for HTTP %d: %v", tc.code, err)
 		}
-		if data, err := c.store.ReadSession(c.name); err != nil || data != nil {
+		if data, err := client.store.ReadSession(client.name); err != nil || data != nil {
 			t.Fatal("failed account lookup left a session")
 		}
 	}

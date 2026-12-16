@@ -142,18 +142,17 @@ func (c credentials) remove(account string) error {
 	return nil
 }
 
-// Anyone with the machine ID and user ID can derive this key. Keep files owner-only.
 func fileCipher() (cipher.AEAD, error) {
-	id, err := machineid.ID()
-	if err != nil || strings.TrimSpace(id) == "" || id == "uninitialized" {
+	machineID, err := machineid.ID()
+	if err != nil || strings.TrimSpace(machineID) == "" || machineID == "uninitialized" {
 		return nil, failure("CONFIG_IO", "Cannot determine the machine ID for encrypted credential storage.")
 	}
-	u, err := user.Current()
-	if err != nil || u.Uid == "" {
+	currentUser, err := user.Current()
+	if err != nil || currentUser.Uid == "" {
 		return nil, failure("CONFIG_IO", "Cannot determine the user ID for encrypted credential storage.")
 	}
 
-	key := sha256.Sum256([]byte("datalens-cli/v1\x00" + id + "\x00" + u.Uid))
+	key := sha256.Sum256([]byte("datalens-cli/v1\x00" + machineID + "\x00" + currentUser.Uid))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
@@ -166,11 +165,11 @@ func (s Store) readCredential(account string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.credentials(doc.CredentialStorage)
+	creds, err := s.credentials(doc.CredentialStorage)
 	if err != nil {
 		return nil, err
 	}
-	data, err := c.get(account)
+	data, err := creds.get(account)
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -182,44 +181,42 @@ func (s Store) ReadDPoPKey() ([]byte, error) {
 }
 
 // Only sign-in may generate a key. Refresh must fail if the original key is missing.
-func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error)) ([]byte, bool, error) {
-	lock, err := s.lockCredential(ctx, dpopAccount)
-	if err != nil {
-		return nil, false, err
+func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error)) ([]byte, error) {
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
-	defer lock.Close()
 
 	doc, err := s.Load()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	c, err := s.credentials(doc.CredentialStorage)
+	creds, err := s.credentials(doc.CredentialStorage)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if c.storage == "" {
-		c.storage = storageKeyring
+	if creds.storage == "" {
+		creds.storage = storageKeyring
 	}
 
-	key, err := c.ensureKey(ctx, generate)
+	key, err := creds.ensureKey(ctx, generate)
 	if doc.CredentialStorage == "" && unavailable(err) {
-		c.storage = storageFile
-		key, err = c.ensureKey(ctx, generate)
+		creds.storage = storageFile
+		key, err = creds.ensureKey(ctx, generate)
 	}
 	if err != nil {
-		return nil, false, storageError(err)
+		return nil, storageError(err)
 	}
 
 	if doc.CredentialStorage == "" {
 		err = s.mutate(ctx, func(current *Document) error {
-			current.CredentialStorage = c.storage
+			current.CredentialStorage = creds.storage
 			return nil
 		})
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
-	return key, c.storage == storageFile, nil
+	return key, nil
 }
 
 func (c credentials) ensureKey(ctx context.Context, generate func() ([]byte, error)) ([]byte, error) {

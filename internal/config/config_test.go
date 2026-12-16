@@ -685,16 +685,19 @@ func TestAuthenticationDefaults(t *testing.T) {
 		} else if got.AuthType != AuthManual || got.OAuthEndpoint != "" {
 			t.Fatalf("unexpected defaults: %+v", got)
 		}
+
 		for _, authType := range []string{AuthManual, AuthTokenCommand} {
 			explicit := p
 			explicit.AuthType = authType
 			if authType == AuthTokenCommand {
 				explicit.TokenCommand = []string{"tool"}
 			}
-			if got, err := NormalizeProfile(explicit); err != nil || got.AuthType != authType || !reflect.DeepEqual(got.TokenCommand, explicit.TokenCommand) {
+			if got, err := NormalizeProfile(explicit); err != nil || got.AuthType != authType ||
+				!reflect.DeepEqual(got.TokenCommand, explicit.TokenCommand) {
 				t.Fatalf("%s: %+v, %v", installation, got, err)
 			}
 		}
+
 		p.AuthType = AuthManual
 		p.ServiceAccount = &ServiceAccount{ID: "svc", KeyID: "kid", PrivateKeyFile: "file.pem"}
 		_, err = NormalizeProfile(p)

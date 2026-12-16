@@ -49,17 +49,23 @@ func ValidateRPC(action string, args json.RawMessage) error {
 
 func (client Client) Call(ctx context.Context, action string, args json.RawMessage) (json.RawMessage, error) {
 	if client.RequestTimeout > 0 {
-		timeout := &output.Error{Code: "API_REQUEST_TIMEOUT", Message: action + " request timed out.", ExitCode: 1}
+		timeout := &output.Error{
+			Code:     "API_REQUEST_TIMEOUT",
+			Message:  action + " request timed out.",
+			ExitCode: 1,
+		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
 		defer cancel()
 	}
+
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
 	request, err := client.newRPCRequest(requestCtx, action, args)
 	if err != nil {
 		return nil, err
 	}
+
 	response, err := sendRPCRequest(client.Transport, request)
 	if err != nil {
 		return nil, err
@@ -72,15 +78,22 @@ func (client Client) newRPCRequest(ctx context.Context, action string, args json
 	if err := ValidateRPC(action, args); err != nil {
 		return nil, err
 	}
+
 	profile := client.Profile
 	target := profile.RPCBaseURL() + "/rpc/" + action
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(args))
 	if err != nil {
-		return nil, &output.Error{Code: "PROFILE_INVALID", Message: "Cannot build a request with the configured API endpoint.", ExitCode: 2}
+		return nil, &output.Error{
+			Code:     "PROFILE_INVALID",
+			Message:  "Cannot build a request with the configured API endpoint.",
+			ExitCode: 2,
+		}
 	}
+
 	if profile.RequiresOrganization() {
 		req.Header.Set("x-dl-org-id", profile.OrganizationID)
 	}
+
 	scheme := "Bearer"
 	if profile.Installation == "yateam" {
 		scheme = "OAuth"

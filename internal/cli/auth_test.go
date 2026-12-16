@@ -55,17 +55,20 @@ func TestCloudSessionCommands(t *testing.T) {
 	opts := testOptions(env)
 	opts.IsTerminal = func(io.Reader) bool { return true }
 	opts.OpenBrowser = browserCallback("code=secret-code")
+
 	for _, name := range []string{"other", "work"} {
 		if result := execute(ctx, opts, "profiles", "create", name, "--installation-type=cloud", "--organization=org"); result.code != 0 {
 			t.Fatal(result)
 		}
 	}
+
 	var calls, exchanges int
 	want := "secret-new"
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() == "https://auth.yandex.cloud/oauth/userinfo" {
 			return schemaResponse(`{"sub":"work-account"}`), nil
 		}
+
 		if r.URL.Host == "auth.yandex.cloud" && r.URL.Path == "/oauth/token" {
 			exchanges++
 			if r.Header.Get("DPoP") == "" || r.ParseForm() != nil {
@@ -85,6 +88,7 @@ func TestCloudSessionCommands(t *testing.T) {
 			}
 			t.Fatal("unexpected IAM request")
 		}
+
 		calls++
 		if r.URL.Host != "api.datalens.tech" || r.Header.Get("Authorization") != "Bearer "+want ||
 			r.Header.Get("x-dl-org-id") != "org" || r.Header.Get("DPoP") != "" {
@@ -95,6 +99,7 @@ func TestCloudSessionCommands(t *testing.T) {
 		}
 		return schemaResponse(`{}`), nil
 	})
+
 	run := func(code int, args ...string) execution {
 		t.Helper()
 		result := execute(ctx, opts, args...)
@@ -106,17 +111,21 @@ func TestCloudSessionCommands(t *testing.T) {
 		}
 		return result
 	}
+
 	env["DATALENS_TOKEN"] = "secret-env"
 	if res := run(0, "auth", "login", "--profile=work", "--debug"); res.stdout != "Successfully signed in to Yandex Cloud for profile 'work'.\n" ||
-		!strings.Contains(res.stderr, signInHeader+defaultOAuth+"Waiting for authentication...") || strings.Contains(res.stderr, "take precedence") {
+		!strings.Contains(res.stderr, signInHeader+defaultOAuth+"Waiting for authentication...") ||
+		strings.Contains(res.stderr, "take precedence") {
 		t.Fatal(res)
 	}
 	if doc, err := store.Load(); err != nil || doc.Profiles["work"].AuthType != config.AuthBrowser {
 		t.Fatal("profile lost browser authentication")
 	}
-	if data, err := os.ReadFile(filepath.Join(store.Dir, "config.json")); err != nil || strings.Contains(string(data), "secret-") || strings.Contains(string(data), "privateKey") {
+	if data, err := os.ReadFile(filepath.Join(store.Dir, "config.json")); err != nil ||
+		strings.Contains(string(data), "secret-") || strings.Contains(string(data), "privateKey") {
 		t.Fatal("profile contains secrets")
 	}
+
 	opts.IsTerminal = func(io.Reader) bool { return false }
 	env["DATALENS_PROFILE"] = "work"
 	run(2, "rpc", "getTenantDetails", "--auth-token=secret-flag")
@@ -132,15 +141,18 @@ func TestCloudSessionCommands(t *testing.T) {
 	}
 	run(0, "rpc", "getTenantDetails")
 	delete(env, "DATALENS_TOKEN_PATH")
+
 	run(0, "rpc", "getWorkbook", "--help")
 	run(0, "schema", "show", "getWorkbook")
-	if res := run(2, "rpc", "getWorkbook", "--profile=work"); !strings.Contains(res.stderr, "--profile=work") || !strings.Contains(res.stderr, "workbookId") {
+	if res := run(2, "rpc", "getWorkbook", "--profile=work"); !strings.Contains(res.stderr, "--profile=work") ||
+		!strings.Contains(res.stderr, "workbookId") {
 		t.Fatal(res)
 	}
 	run(3, "rpc", "getTenantDetails", "--profile=other", "--format=json")
 	if exchanges != 2 || calls != 2 {
 		t.Fatalf("early auth: %d exchanges, %d calls", exchanges, calls)
 	}
+
 	want = "secret-new"
 	run(0, "rpc", "getWorkbook", `{"workbookId":"w"}`, "--format=json", "--debug")
 	run(0, "lakehouse", "jobs", "get", "--job-id=job-1", "--format=json")
@@ -148,19 +160,28 @@ func TestCloudSessionCommands(t *testing.T) {
 	if exchanges != 2 || calls != 5 {
 		t.Fatalf("refresh: %d exchanges, %d calls", exchanges, calls)
 	}
+
 	run(0, "auth", "logout", "--format=json")
-	if doc, err := store.Load(); err != nil || doc.Profiles["work"].SubjectID != "work-account" || doc.Profiles["other"].SubjectID != "" {
+	if doc, err := store.Load(); err != nil ||
+		doc.Profiles["work"].SubjectID != "work-account" || doc.Profiles["other"].SubjectID != "" {
 		t.Fatal("logout should preserve the account for this profile only")
 	}
-	if listed := run(0, "profiles", "list", "--format=json"); !strings.Contains(listed.stdout, `"subjectId":"work-account"`) {
-		t.Fatal("account missing from profile summary")
+	listed := run(0, "profiles", "list").stdout
+	if strings.Count(listed, "subjectId=") != 1 || !strings.Contains(listed, "subjectId=work-account") {
+		t.Fatal(listed)
+	}
+	listed = run(0, "profiles", "list", "--format=json").stdout
+	if strings.Count(listed, `"subjectId"`) != 1 || !strings.Contains(listed, `"subjectId":"work-account"`) {
+		t.Fatal(listed)
 	}
 	run(3, "rpc", "getTenantDetails", "--format=json")
 	run(0, "schema", "show", "getWorkbook")
+
 	opts.IsTerminal = func(io.Reader) bool { return true }
 	if r := run(0, "auth", "login"); r.stderr != signInHeader+savedSubject+defaultOAuth+"Waiting for authentication...\n" {
 		t.Fatal(r)
 	}
+
 	run(0, "profiles", "delete", "work", "--confirm=yes")
 	if data, err := store.ReadSession("work"); err != nil || data != nil {
 		t.Fatal("profile deletion left credentials behind")
@@ -190,6 +211,7 @@ func TestLakehouseLogsBrowserSignInWithoutCommandTimeout(t *testing.T) {
 			return nil, nil
 		}
 	})
+
 	got := execute(t.Context(), opts, jobInstanceArgs("logs", logInstanceFlag)...)
 	if got.code != 0 || got.stdout != "ok\n" || !strings.Contains(got.stderr, openBrowserPrompt) {
 		t.Fatal(got)
@@ -208,16 +230,25 @@ func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
 	opts.OpenBrowser = func(context.Context, string) error {
 		t.Error("unexpected browser")
 		return errors.New("unexpected browser")
 	}
-	for _, args := range [][]string{{"--profile=team"}, {"--profile=custom"}, {"--profile=helper"}, {"--profile=work", "--non-interactive"}, {"--profile=work", "--format=json"}} {
+
+	for _, args := range [][]string{
+		{"--profile=team"},
+		{"--profile=custom"},
+		{"--profile=helper"},
+		{"--profile=work", "--non-interactive"},
+		{"--profile=work", "--format=json"},
+	} {
 		res := execute(t.Context(), opts, append([]string{"auth", "login"}, args...)...)
 		if res.code != 2 {
 			t.Fatalf("%v: %v", args, res)
 		}
 	}
+
 	opts.IsTerminal = func(io.Reader) bool { return false }
 	assertFailure(t, execute(t.Context(), opts, "auth", "login", "--profile=work", "--format=json"), 2, "INVALID_USAGE")
 }
@@ -226,10 +257,12 @@ func TestSetupBrowserLoginDenied(t *testing.T) {
 	opts, store := setupOptions(t, "1\n\norg\nwork\nyes\n")
 	opts.OpenBrowser = browserCallback("error=access_denied&error_description=secret")
 	result := execute(t.Context(), opts, "setup", "--timeout=5s")
-	if result.code != 3 || !strings.Contains(result.stderr, "datalens auth login --profile=work") || strings.Contains(result.stderr, "secret") {
+	if result.code != 3 || !strings.Contains(result.stderr, "datalens auth login --profile=work") ||
+		strings.Contains(result.stderr, "secret") {
 		t.Fatal(result)
 	}
-	if doc, err := store.Load(); err != nil || doc.ActiveName() != "work" || doc.Profiles["work"].AuthType != config.AuthBrowser || len(doc.Profiles["work"].TokenCommand) != 0 {
+	if doc, err := store.Load(); err != nil || doc.ActiveName() != "work" ||
+		doc.Profiles["work"].AuthType != config.AuthBrowser || len(doc.Profiles["work"].TokenCommand) != 0 {
 		t.Fatal("expected saved profile without helper")
 	}
 	if res := execute(t.Context(), opts, "schema", "show", "getWorkbook"); res.code != 0 {
@@ -257,6 +290,7 @@ func TestCloudAuthTypes(t *testing.T) {
 			t.Fatalf("%s: %v, %v", tc.name, doc, err)
 		}
 	}
+
 	for _, flags := range [][]string{
 		{"--auth-type=browser", "--installation-type=yateam"},
 		{"--oauth-endpoint=http://example.org"},
@@ -270,6 +304,7 @@ func TestCloudAuthTypes(t *testing.T) {
 		args := append([]string{"profiles", "create", "invalid", "--format=json"}, flags...)
 		assertFailure(t, execute(t.Context(), opts, args...), 2, "PROFILE_INVALID")
 	}
+
 	for _, name := range []string{"env", "helper"} {
 		for _, command := range []string{"logout", "create-token"} {
 			assertFailure(t, execute(t.Context(), opts, "auth", command, "--profile="+name, "--format=json"), 2, "INVALID_USAGE")
@@ -298,6 +333,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 		return errors.New("unexpected browser")
 	}
 	run := func(args ...string) execution { return execute(ctx, opts, args...) }
+
 	if r := run("profiles", "create", "work", "--auth-type=browser", "--organization=org"); r.code != 0 {
 		t.Fatal(r)
 	}
@@ -310,20 +346,24 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 			t.Fatal(r)
 		}
 	}
+
 	env["CI"] = "true"
 	if r := run("auth", "create-token"); r.code != 3 {
 		t.Fatal(r)
 	}
 	delete(env, "CI")
+
 	opts.OutputsAreTerminals = false
 	if r := run("auth", "create-token"); r.code != 3 {
 		t.Fatal(r)
 	}
+
 	opts.OutputsAreTerminals = true
 	opts.In = strings.NewReader("no\n")
 	if r := run("tenant", "settings", "show"); r.code != 3 || !strings.Contains(r.stderr, "Press Enter") {
 		t.Fatal(r)
 	}
+
 	opts.In = strings.NewReader("\n")
 	opts.OpenBrowser = browserCallback("code=secret-code")
 	var exchanges, calls int
@@ -331,6 +371,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 		if r.URL.String() == "https://auth.yandex.cloud/oauth/userinfo" {
 			return schemaResponse(`{"sub":"work-account"}`), nil
 		}
+
 		if r.URL.Host == "auth.yandex.cloud" {
 			exchanges++
 			if r.ParseForm() != nil || r.Header.Get("DPoP") == "" {
@@ -361,21 +402,26 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 			}
 			t.Fatal("unexpected exchange")
 		}
+
 		calls++
 		if r.URL.Path != "/rpc/getTenantDetails" || r.Header.Get("Authorization") != "Bearer initial" {
 			t.Fatal("unexpected RPC")
 		}
 		return schemaResponse(`{"ok":true}`), nil
 	})
+
 	const prompt = signInHeader + defaultOAuth + openBrowserPrompt
-	if r := run("tenant", "settings", "show"); r.code != 0 || r.stderr != prompt+"Waiting for authentication...\n" || document(t, r.stdout)["ok"] != true {
+	if r := run("tenant", "settings", "show"); r.code != 0 ||
+		r.stderr != prompt+"Waiting for authentication...\n" || document(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
 	}
+
 	env["DATALENS_TOKEN"] = "env-secret"
 	env["DATALENS_TOKEN_PATH"] = "missing"
 	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "initial\n" || r.stderr != "" {
 		t.Fatal(r)
 	}
+
 	expire := func() {
 		t.Helper()
 		store := config.Store{Dir: env["DATALENS_CONFIG_DIR"]}
@@ -395,6 +441,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 			t.Fatal(err)
 		}
 	}
+
 	expire()
 	r := run("auth", "create-token", "--format=json", "--non-interactive")
 	if r.code != 0 || r.stderr != "" {
@@ -405,19 +452,23 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	if len(got) != 2 || got["accessToken"] != "renewed" || err != nil || time.Until(exp) < 59*time.Minute {
 		t.Fatal(r)
 	}
+
 	expire()
 	if r := run("auth", "create-token"); r.code != 3 || strings.Contains(r.stderr, "Press Enter") || r.stdout != "" {
 		t.Fatal(r)
 	}
 	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+
 	opts.In = strings.NewReader("\n")
 	const repeatPrompt = signInHeader + savedSubject + defaultOAuth + openBrowserPrompt
-	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "relogin\n" || r.stderr != repeatPrompt+"Waiting for authentication...\n" {
+	if r := run("auth", "create-token"); r.code != 0 || r.stdout != "relogin\n" ||
+		r.stderr != repeatPrompt+"Waiting for authentication...\n" {
 		t.Fatal(r)
 	}
 	if exchanges != 6 || calls != 1 {
 		t.Fatalf("%d exchanges, %d RPCs", exchanges, calls)
 	}
+
 	if r := run("auth", "logout"); r.code != 0 {
 		t.Fatal(r)
 	}
@@ -435,6 +486,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 		"--endpoint=https://ui.example.org", "--api-endpoint="+api+"/", "--oauth-endpoint="+issuer+"/"); r.code != 0 {
 		t.Fatal(r)
 	}
+
 	configFile := filepath.Join(store.Dir, "config.json")
 	readConfig := func() string {
 		t.Helper()
@@ -445,6 +497,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 		return string(data)
 	}
 	original := document(t, readConfig())
+
 	opts.OpenBrowser = browserCallbackAt(issuer, "code=secret-code")
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
@@ -462,6 +515,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 			return nil, nil
 		}
 	})
+
 	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || strings.Contains(r.stderr, api) {
 		t.Fatal(r)
 	}
@@ -474,6 +528,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 	if r := run("tenant", "settings", "show"); r.code != 0 || document(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
 	}
+
 	opts.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("unexpected request after a profile change")
 		return nil, nil

@@ -46,11 +46,13 @@ func TestSharedKeyInitialization(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("generated more than one key")
 	}
+
 	other := browserStore(t)
 	data, _, err := other.EnsureDPoPKey(t.Context(), func() ([]byte, error) { return []byte("other"), nil })
 	if err != nil || string(data) != "other" {
 		t.Fatal("key shared across configuration directories")
 	}
+
 	if err := s.Create(t.Context(), "manual", Profile{Installation: "cloud", AuthType: AuthManual}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +61,7 @@ func TestSharedKeyInitialization(t *testing.T) {
 	if _, err := s.Delete(t.Context(), "manual", nil); err != nil {
 		t.Fatal("manual profiles should not need keyring access")
 	}
+
 	_, _, err = s.EnsureDPoPKey(t.Context(), testKey)
 	requireCode(t, err, "CONFIG_IO")
 	doc, err := s.Load()
@@ -93,16 +96,19 @@ func TestEncryptedFallback(t *testing.T) {
 	if err != nil || !file {
 		t.Fatalf("no encrypted fallback: %v", err)
 	}
+
 	keyring.MockInit()
 	doc, err := s.Load()
 	if err != nil || doc.CredentialStorage != storageFile {
 		t.Fatal("did not persist file storage")
 	}
+
 	session := []byte("access-and-refresh-secret")
 	save := func(Profile) ([]byte, error) { return session, nil }
 	if err := s.UpdateSession(ctx, "work", save); err != nil {
 		t.Fatal(err)
 	}
+
 	read := func(account string) []byte {
 		t.Helper()
 		path := filepath.Join(s.Dir, account+".enc")
@@ -115,6 +121,7 @@ func TestEncryptedFallback(t *testing.T) {
 		}
 		return data
 	}
+
 	keyFile := read(dpopAccount)
 	account := sessionAccount("work")
 	first := read(account)
@@ -124,6 +131,7 @@ func TestEncryptedFallback(t *testing.T) {
 	if data, err := s.ReadSession("work"); err != nil || !bytes.Equal(data, session) {
 		t.Fatal("failed to restore the encrypted session")
 	}
+
 	path := filepath.Join(s.Dir, account+".enc")
 	first[0] ^= 1
 	for _, invalid := range [][]byte{first, keyFile} {
@@ -133,6 +141,7 @@ func TestEncryptedFallback(t *testing.T) {
 		_, err := s.ReadSession("work")
 		requireCode(t, err, "CONFIG_IO")
 	}
+
 	if _, err := s.Delete(ctx, "work", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +167,7 @@ func TestSaveLoginChecksOriginalProfile(t *testing.T) {
 	if err := s.SaveLogin(ctx, "work", original, "first", []byte("first-session")); err != nil {
 		t.Fatal(err)
 	}
+
 	// A second browser started before the first sign-in finished.
 	requireCode(t, s.SaveLogin(ctx, "work", original, "second", []byte("second-session")), "PROFILE_CHANGED")
 	if got, err := s.ReadSession("work"); err != nil || string(got) != "first-session" {

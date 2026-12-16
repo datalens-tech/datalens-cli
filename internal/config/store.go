@@ -116,6 +116,7 @@ func readPrivateFile(path, label string) ([]byte, error) {
 	if err != nil {
 		return nil, safeIO(err, "Cannot access the "+label+".")
 	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot read the "+label+".")
@@ -125,6 +126,7 @@ func readPrivateFile(path, label string) ([]byte, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, failure("CONFIG_UNSAFE_PATH", "The "+label+" changed while opening it. Retry the command.")
 	}
+
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot read the "+label+".")
@@ -146,6 +148,7 @@ func (s Store) Load() (Document, error) {
 		}
 		return Document{}, safeIO(err, "Cannot access the configuration directory.")
 	}
+
 	data, err := readPrivateFile(filepath.Join(dir, "config.json"), "configuration file")
 	if err != nil {
 		return Document{}, err
@@ -153,6 +156,7 @@ func (s Store) Load() (Document, error) {
 	if data == nil {
 		return emptyDocument(), nil
 	}
+
 	var version struct {
 		Version int `json:"version"`
 	}
@@ -274,6 +278,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 			lock.Close()
 		}
 	}()
+
 	err = s.mutate(ctx, func(doc *Document) error {
 		if err := doc.CheckDeletable(name); err != nil {
 			return err
@@ -281,6 +286,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		if expected != nil && !reflect.DeepEqual(*expected, doc.Profiles[name]) {
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
+
 		if doc.Profiles[name].AuthType == AuthBrowser {
 			lock, err = s.lockSession(ctx, name)
 			if err != nil {
@@ -290,6 +296,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 				return err
 			}
 		}
+
 		delete(doc.Profiles, name)
 		if doc.CurrentProfile == name {
 			doc.CurrentProfile = doc.ActiveName()
@@ -358,6 +365,7 @@ func writePrivateFile(ctx context.Context, path string, data []byte) error {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
+
 	if err := restrictFile(temp.Name()); err != nil {
 		return failure("CONFIG_IO", "Cannot restrict the configuration file to the current user.")
 	}
@@ -370,6 +378,7 @@ func writePrivateFile(ctx context.Context, path string, data []byte) error {
 	if err := temp.Close(); err != nil {
 		return failure("CONFIG_IO", "Cannot close the configuration file.")
 	}
+
 	if _, err := inspect(path, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return safeIO(err, "Cannot replace the configuration file.")
 	}

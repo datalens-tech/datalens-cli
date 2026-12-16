@@ -46,7 +46,15 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeKey(&pem.Block{Type: "PRIVATE KEY", Bytes: p8})
-	p := config.Profile{APIEndpoint: "https://api.example.com/prefix/api", AuthType: config.AuthServiceAccount, ServiceAccount: &config.ServiceAccount{ID: "subject", KeyID: "key", PrivateKeyFile: path}}
+	p := config.Profile{
+		APIEndpoint: "https://api.example.com/prefix/api",
+		AuthType:    config.AuthServiceAccount,
+		ServiceAccount: &config.ServiceAccount{
+			ID:             "subject",
+			KeyID:          "key",
+			PrivateKeyFile: path,
+		},
+	}
 	enc := base64.RawURLEncoding
 	accessToken := enc.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Unix()+60))) + ".c2ln"
 	transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {
@@ -149,7 +157,9 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = ExchangeServiceAccountToken(ctx, exchangeTransport(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() }), p)
+	_, err = ExchangeServiceAccountToken(ctx, exchangeTransport(func(r *http.Request) (*http.Response, error) {
+		return nil, r.Context().Err()
+	}), p)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("token exchange lost cancellation: %v", err)
 	}

@@ -74,7 +74,11 @@ func (a *app) createProfileCommand() *cobra.Command {
 	flags.StringVar(&profile.APIEndpoint, "api-endpoint", "", "Override the API endpoint derived from the UI endpoint")
 	flags.StringVar(&profile.OAuthEndpoint, "oauth-endpoint", "", "Cloud OAuth base URL (default https://auth.yandex.cloud)")
 	flags.StringVar(&profile.OrganizationID, "organization", "", "Organization ID for Cloud or Stackland")
-	flags.StringVar(&profile.AuthType, "auth-type", "", "Authentication: browser (Cloud default), manual, token-command or service-account (on-premises)")
+	flags.StringVar(&profile.AuthType, "auth-type", "",
+		"browser (cloud only, default)\n"+
+			"manual (default for yateam, on-premises and stackland)\n"+
+			"token-command\n"+
+			"service-account (on-premises only)")
 	flags.StringVar(&tokenCommand, "token-cmd", "", "Run a program directly to obtain the token (quote arguments containing spaces)")
 	flags.StringVar(&account.ID, "service-account-id", "", "On-premises service account ID")
 	flags.StringVar(&account.KeyID, "key-id", "", "ID of the service account signing key")

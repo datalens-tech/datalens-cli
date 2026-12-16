@@ -36,7 +36,11 @@ func (s Store) credentials(storage string) (credentials, error) {
 	if err != nil {
 		return credentials{}, failure("CONFIG_IO", "Cannot resolve the configuration directory.")
 	}
-	return credentials{dir: dir, service: fmt.Sprintf("datalens-cli-%x", sha256.Sum256([]byte(dir))), storage: storage}, nil
+	return credentials{
+		dir:     dir,
+		service: fmt.Sprintf("datalens-cli-%x", sha256.Sum256([]byte(dir))),
+		storage: storage,
+	}, nil
 }
 
 // A locked keyring or a cancelled prompt must never trigger file fallback.
@@ -63,6 +67,7 @@ func (c credentials) get(account string) ([]byte, error) {
 	switch c.storage {
 	case "":
 		return nil, nil
+
 	case storageKeyring:
 		value, err := keyring.Get(c.service, account)
 		if errors.Is(err, keyring.ErrNotFound) {
@@ -72,11 +77,13 @@ func (c credentials) get(account string) ([]byte, error) {
 			return nil, err
 		}
 		return []byte(value), nil
+
 	case storageFile:
 		data, err := readPrivateFile(c.path(account), "encrypted credential")
 		if err != nil || data == nil {
 			return nil, err
 		}
+
 		aead, err := fileCipher()
 		if err != nil {
 			return nil, err
@@ -86,6 +93,7 @@ func (c credentials) get(account string) ([]byte, error) {
 			return nil, failure("CONFIG_IO", "Cannot decrypt the Cloud credential. Check the machine, user and configuration directory.")
 		}
 		return plain, nil
+
 	default:
 		return nil, failure("CONFIG_INVALID", "Unknown credential storage.")
 	}
@@ -97,6 +105,7 @@ func (c credentials) set(ctx context.Context, account string, data []byte) error
 		if err := keyring.Set(c.service, account, value); err != nil {
 			return err
 		}
+
 		// A provider can report success without saving the entry.
 		saved, err := keyring.Get(c.service, account)
 		if err != nil || saved != value {
@@ -104,9 +113,11 @@ func (c credentials) set(ctx context.Context, account string, data []byte) error
 		}
 		return nil
 	}
+
 	if c.storage != storageFile {
 		return failure("CONFIG_INVALID", "Cloud credential storage is not initialized.")
 	}
+
 	aead, err := fileCipher()
 	if err != nil {
 		return err
@@ -141,6 +152,7 @@ func fileCipher() (cipher.AEAD, error) {
 	if err != nil || u.Uid == "" {
 		return nil, failure("CONFIG_IO", "Cannot determine the user ID for encrypted credential storage.")
 	}
+
 	key := sha256.Sum256([]byte("datalens-cli/v1\x00" + id + "\x00" + u.Uid))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -176,6 +188,7 @@ func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error
 		return nil, false, err
 	}
 	defer lock.Close()
+
 	doc, err := s.Load()
 	if err != nil {
 		return nil, false, err
@@ -187,6 +200,7 @@ func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error
 	if c.storage == "" {
 		c.storage = storageKeyring
 	}
+
 	key, err := c.ensureKey(ctx, generate)
 	if doc.CredentialStorage == "" && unavailable(err) {
 		c.storage = storageFile
@@ -195,6 +209,7 @@ func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error
 	if err != nil {
 		return nil, false, storageError(err)
 	}
+
 	if doc.CredentialStorage == "" {
 		err = s.mutate(ctx, func(current *Document) error {
 			current.CredentialStorage = c.storage
@@ -212,6 +227,7 @@ func (c credentials) ensureKey(ctx context.Context, generate func() ([]byte, err
 	if err != nil || key != nil {
 		return key, err
 	}
+
 	key, err = generate()
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot generate the Cloud DPoP key.")

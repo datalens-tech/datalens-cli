@@ -33,6 +33,7 @@ func (s Store) lockCredential(ctx context.Context, account string) (*os.File, er
 	if err != nil {
 		return nil, failure("CONFIG_IO", "Cannot open the session lock.")
 	}
+
 	for {
 		if err := context.Cause(ctx); err != nil {
 			file.Close()
@@ -46,6 +47,7 @@ func (s Store) lockCredential(ctx context.Context, account string) (*os.File, er
 		if ok {
 			return file, nil
 		}
+
 		select {
 		case <-ctx.Done():
 			file.Close()
@@ -66,6 +68,7 @@ func (s Store) UpdateSession(ctx context.Context, name string, update func(Profi
 		return err
 	}
 	defer lock.Close()
+
 	doc, err := s.Load()
 	if err != nil {
 		return err
@@ -77,10 +80,12 @@ func (s Store) UpdateSession(ctx context.Context, name string, update func(Profi
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+
 	data, err := update(profile)
 	if err != nil || data == nil {
 		return err
 	}
+
 	// IAM may have invalidated the old refresh token before cancellation.
 	if err := s.writeSession(context.WithoutCancel(ctx), name, doc.CredentialStorage, data); err != nil {
 		return err
@@ -95,6 +100,7 @@ func (s Store) SaveLogin(ctx context.Context, name string, expected Profile, sub
 		return err
 	}
 	defer lock.Close()
+
 	save := func(doc Document) error {
 		p, ok := doc.Profiles[name]
 		if !ok || p.AuthType != AuthBrowser || !reflect.DeepEqual(p.Profile, expected) {
@@ -102,6 +108,7 @@ func (s Store) SaveLogin(ctx context.Context, name string, expected Profile, sub
 		}
 		return s.writeSession(ctx, name, doc.CredentialStorage, data)
 	}
+
 	if expected.SubjectID != "" {
 		doc, err := s.Load()
 		if err != nil {
@@ -109,6 +116,7 @@ func (s Store) SaveLogin(ctx context.Context, name string, expected Profile, sub
 		}
 		return save(doc)
 	}
+
 	return s.mutate(ctx, func(doc *Document) error {
 		if err := save(*doc); err != nil {
 			return err
@@ -137,6 +145,7 @@ func (s Store) DeleteSession(ctx context.Context, name string) error {
 		return err
 	}
 	defer lock.Close()
+
 	doc, err := s.Load()
 	if err != nil {
 		return err

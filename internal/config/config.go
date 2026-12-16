@@ -160,6 +160,7 @@ func NormalizeProfile(p Profile) (Profile, error) {
 	if !p.RequiresOrganization() && p.OrganizationID != "" {
 		return Profile{}, failure("PROFILE_INVALID", "Organization IDs are supported only for Cloud and Stackland profiles.")
 	}
+
 	if p.APIEndpoint == "" {
 		p.APIEndpoint = api
 	} else {
@@ -169,6 +170,7 @@ func NormalizeProfile(p Profile) (Profile, error) {
 		}
 		p.APIEndpoint = endpoint.String()
 	}
+
 	if p.Installation == "cloud" {
 		oauth, err := normalizeEndpoint(cmp.Or(strings.TrimSpace(p.OAuthEndpoint), cloudOAuth))
 		if err != nil {
@@ -191,6 +193,7 @@ func NormalizeProfile(p Profile) (Profile, error) {
 			p.AuthType = AuthManual
 		}
 	}
+
 	switch p.AuthType {
 	case AuthBrowser:
 		if p.Installation != "cloud" {
@@ -200,6 +203,7 @@ func NormalizeProfile(p Profile) (Profile, error) {
 	default:
 		return Profile{}, failure("PROFILE_INVALID", "Use browser, manual, token-command, or service-account for --auth-type.")
 	}
+
 	if p.SubjectID != "" && (p.AuthType != AuthBrowser || !ValidSubjectID(p.SubjectID)) {
 		return Profile{}, failure("PROFILE_INVALID", "Only Cloud browser profiles can have a subjectId. Check the ID or remove it.")
 	}
@@ -209,6 +213,7 @@ func NormalizeProfile(p Profile) (Profile, error) {
 	if (p.AuthType == AuthServiceAccount) != (p.ServiceAccount != nil) {
 		return Profile{}, failure("PROFILE_INVALID", "Supply service account settings only for --auth-type=service-account.")
 	}
+
 	if p.ServiceAccount != nil {
 		if p.Installation != "on-premises" {
 			return Profile{}, failure("PROFILE_INVALID", "Service account keys are supported only for on-premises profiles.")

@@ -105,12 +105,14 @@ func Execute(ctx context.Context, args []string, options Options) int {
 			cancelCommand()
 		}
 	}()
+
 	// Schema downloads and interactive sign-in get a separate allowance
 	// unless the caller explicitly set a timeout for the whole command.
 	a.withExtraTime = func(cmd *cobra.Command, allowance time.Duration, work func(context.Context) error) error {
 		if err := context.Cause(commandContext); err != nil {
 			return err
 		}
+
 		parent := ctx
 		if hasTimeout {
 			parent = commandContext
@@ -118,8 +120,10 @@ func Execute(ctx context.Context, args []string, options Options) int {
 		statusCtx, stop := context.WithTimeout(parent, allowance)
 		defer stop()
 		stderr.ctx = statusCtx
+
 		started := time.Now()
 		err := work(parent)
+
 		if !hasTimeout && cancelCommand != nil {
 			deadline, _ := commandContext.Deadline()
 			cancelCommand()
@@ -129,6 +133,7 @@ func Execute(ctx context.Context, args []string, options Options) int {
 		stderr.ctx = commandContext
 		return err
 	}
+
 	a.options.Err = stderr
 	root.SetIn(options.In)
 	root.SetOut(stdout)
@@ -253,7 +258,7 @@ func (a *app) root() *cobra.Command {
 		RunE:              showHelp,
 	}
 	flags := root.PersistentFlags()
-	flags.StringVar(&a.profile, "profile", "", "Select a profile for authentication, RPC, schemas, tenant settings, Lakehouse, or profiles list")
+	flags.StringVar(&a.profile, "profile", "", "Select a profile for RPC, schemas, tenant settings, or profiles list")
 	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request (manual profiles only)")
 	flags.StringVar(&a.format, "format", "text", "Output format: text or json")
 	flags.DurationVar(&a.timeout, "timeout", 30*time.Second, "Command timeout (interactive prompts wait unless explicitly set)")
@@ -262,7 +267,18 @@ func (a *app) root() *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, _ error) error {
 		return usageError("invalid flag or value; see " + cmd.CommandPath() + " --help")
 	})
-	root.AddCommand(a.setupCommand(), a.authCommand(), a.versionCommand(), a.profilesCommand(), a.rpcCommand(), a.schemaCommand(), a.tenantCommand(), a.lakehouseCommand(), a.cowCommand())
+
+	root.AddCommand(
+		a.setupCommand(),
+		a.authCommand(),
+		a.versionCommand(),
+		a.profilesCommand(),
+		a.rpcCommand(),
+		a.schemaCommand(),
+		a.tenantCommand(),
+		a.lakehouseCommand(),
+		a.cowCommand(),
+	)
 	root.InitDefaultHelpCmd()
 	help, _, _ := root.Find([]string{"help"})
 	help.Args = func(cmd *cobra.Command, args []string) error {

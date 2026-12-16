@@ -272,6 +272,7 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 			return err
 		}
 	}
+
 	if validate {
 		catalog, err := profile.catalog()
 		if err != nil {
@@ -281,6 +282,7 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 			return err
 		}
 	}
+
 	client, err := a.apiClient(cmd, profile)
 	if err != nil {
 		return err
@@ -299,14 +301,20 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 			return api.Client{}, err
 		}
 		if org == "" {
-			return api.Client{}, &output.Error{Code: "ORGANIZATION_REQUIRED", Message: "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.", ExitCode: 2}
+			return api.Client{}, &output.Error{
+				Code:     "ORGANIZATION_REQUIRED",
+				Message:  "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.",
+				ExitCode: 2,
+			}
 		}
 		profile.OrganizationID = org
 	}
+
 	token, err := a.resolveToken(cmd, profile)
 	if err != nil {
 		return api.Client{}, err
 	}
+
 	return api.Client{
 		Profile:   profile.Profile,
 		Transport: a.options.Transport,

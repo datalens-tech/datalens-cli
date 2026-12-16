@@ -25,25 +25,39 @@ func (a *app) resolveToken(cmd *cobra.Command, profile profileContext) (string, 
 		}
 		return validateToken(a.authToken)
 	}
+
 	switch profile.AuthType {
 	case config.AuthManual:
 		return manualToken(profile.Installation, a.options.LookupEnv)
+
 	case config.AuthBrowser:
 		token, err := a.sessionToken(cmd, profile)
 		return token.Value, err
+
 	case config.AuthTokenCommand:
 		if profile.HasRelativeTokenCommand() {
-			return "", &output.Error{Code: "AUTH_TOKEN_COMMAND_FAILED", Message: "Set tokenCommand[0] in this profile's config.json entry to the executable's absolute path.", ExitCode: 3}
+			return "", &output.Error{
+				Code:     "AUTH_TOKEN_COMMAND_FAILED",
+				Message:  "Set tokenCommand[0] in this profile's config.json entry to the executable's absolute path.",
+				ExitCode: 3,
+			}
 		}
+
 		var stderr io.Writer
 		if a.format == "text" {
 			stderr = &commandStream{ctx: cmd.Context(), dest: cmd.ErrOrStderr()}
 		}
 		return runTokenCommand(cmd.Context(), profile.TokenCommand, stderr)
+
 	case config.AuthServiceAccount:
 		return api.ExchangeServiceAccountToken(cmd.Context(), a.options.Transport, profile.Profile)
+
 	default:
-		return "", &output.Error{Code: "PROFILE_INVALID", Message: "Check the authentication type in the selected profile.", ExitCode: 2}
+		return "", &output.Error{
+			Code:     "PROFILE_INVALID",
+			Message:  "Check the authentication type in the selected profile.",
+			ExitCode: 2,
+		}
 	}
 }
 
@@ -58,9 +72,14 @@ func manualToken(installation string, lookupEnv func(string) string) (string, er
 	if token := lookupEnv("DATALENS_TOKEN"); token != "" {
 		return validateToken(token)
 	}
+
 	path := lookupEnv("DATALENS_TOKEN_PATH")
 	if path == "" {
-		return "", &output.Error{Code: "AUTH_TOKEN_REQUIRED", Message: "Pass --auth-token or set " + tokenSources + ".", ExitCode: 3}
+		return "", &output.Error{
+			Code:     "AUTH_TOKEN_REQUIRED",
+			Message:  "Pass --auth-token or set " + tokenSources + ".",
+			ExitCode: 3,
+		}
 	}
 	unreadable := &output.Error{Code: "AUTH_TOKEN_FILE_INVALID", Message: "DATALENS_TOKEN_PATH must point to a readable, regular token file.", ExitCode: 2}
 	info, err := os.Stat(path)

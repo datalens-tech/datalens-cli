@@ -56,11 +56,17 @@ func thumbprint(key *rsa.PublicKey) string {
 
 func proof(key *rsa.PrivateKey, target string, now time.Time) (string, error) {
 	header, _ := json.Marshal(map[string]any{
-		"typ": "dpop+jwt", "alg": "RS256", "jwk": publicJWK(&key.PublicKey),
+		"typ": "dpop+jwt",
+		"alg": "RS256",
+		"jwk": publicJWK(&key.PublicKey),
 	})
 	claims, _ := json.Marshal(map[string]any{
-		"htm": http.MethodPost, "htu": target, "iat": now.Unix(), "jti": randomValue(),
+		"htm": http.MethodPost,
+		"htu": target,
+		"iat": now.Unix(),
+		"jti": randomValue(),
 	})
+
 	input := encode(header) + "." + encode(claims)
 	sum := sha256.Sum256([]byte(input))
 	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])

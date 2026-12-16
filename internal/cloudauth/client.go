@@ -29,7 +29,14 @@ type Client struct {
 }
 
 func New(store config.Store, name string, p config.Profile, transport http.RoundTripper) *Client {
-	return &Client{store: store, name: name, api: p.RPCBaseURL(), issuer: p.OAuthEndpoint, transport: transport, now: time.Now}
+	return &Client{
+		store:     store,
+		name:      name,
+		api:       p.RPCBaseURL(),
+		issuer:    p.OAuthEndpoint,
+		transport: transport,
+		now:       time.Now,
+	}
 }
 
 type session struct {
@@ -49,8 +56,11 @@ func failure(message string) *output.Error {
 }
 
 func (c Client) loginRequired() error {
-	return &output.Error{Code: "AUTH_LOGIN_REQUIRED", ExitCode: 3,
-		Message: "Sign in to Yandex Cloud with 'datalens auth login --profile=" + c.name + "'."}
+	return &output.Error{
+		Code:     "AUTH_LOGIN_REQUIRED",
+		ExitCode: 3,
+		Message:  "Sign in to Yandex Cloud with 'datalens auth login --profile=" + c.name + "'.",
+	}
 }
 
 func (c Client) Login(ctx context.Context, out io.Writer) error {
@@ -68,6 +78,7 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+
 	profile, err := c.currentProfile()
 	if err != nil {
 		return err
@@ -75,17 +86,26 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if !c.matchesProfile(profile) {
 		return failure("The profile changed. Review its settings and retry.")
 	}
+
 	form, err := c.authorize(ctx, &key.PublicKey, profile.SubjectID, out)
 	if err != nil {
 		return err
 	}
-	s := session{Profile: c.name, API: c.api, Issuer: c.issuer, ClientID: clientID, KeyID: thumbprint(&key.PublicKey)}
+
+	s := session{
+		Profile:  c.name,
+		API:      c.api,
+		Issuer:   c.issuer,
+		ClientID: clientID,
+		KeyID:    thumbprint(&key.PublicKey),
+	}
 	if err := c.exchange(ctx, key, form, &s); err != nil {
 		return err
 	}
 	if s.Refresh == "" {
 		return failure("Cloud IAM did not issue a refresh token. Check organization key policies, offline access and refresh token quotas, or use a ready IAM token.")
 	}
+
 	s.SubjectID, err = c.userInfo(ctx, s.Access)
 	if err != nil {
 		return err
@@ -93,6 +113,7 @@ func (c Client) Login(ctx context.Context, out io.Writer) error {
 	if profile.SubjectID != "" && s.SubjectID != profile.SubjectID {
 		return failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
 	}
+
 	encoded, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -128,6 +149,7 @@ func (c Client) readSession(ctx context.Context, p config.Profile) (session, err
 	if !c.matchesProfile(p) {
 		return session{}, failure("The profile changed. Review its settings and retry.")
 	}
+
 	data, err := c.store.ReadSession(c.name)
 	if cause := context.Cause(ctx); cause != nil {
 		return session{}, cause
@@ -138,9 +160,12 @@ func (c Client) readSession(ctx context.Context, p config.Profile) (session, err
 	if data == nil || p.SubjectID == "" {
 		return session{}, c.loginRequired()
 	}
+
 	var s session
-	if json.Unmarshal(data, &s) != nil || s.Profile != c.name || s.SubjectID != p.SubjectID || s.API != c.api ||
-		s.Issuer != c.issuer || s.ClientID != clientID || s.KeyID == "" || !validToken(s.Refresh) || !validToken(s.Access) {
+	if json.Unmarshal(data, &s) != nil ||
+		s.Profile != c.name || s.SubjectID != p.SubjectID || s.API != c.api ||
+		s.Issuer != c.issuer || s.ClientID != clientID || s.KeyID == "" ||
+		!validToken(s.Refresh) || !validToken(s.Access) {
 		return session{}, c.loginRequired()
 	}
 	return s, nil
@@ -179,6 +204,7 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 			token = s.accessToken()
 			return nil, nil
 		}
+
 		data, err := c.store.ReadDPoPKey()
 		if err != nil {
 			return nil, err
@@ -187,10 +213,15 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 		if err != nil || thumbprint(&key.PublicKey) != s.KeyID {
 			return nil, c.loginRequired()
 		}
-		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.Refresh}}
+
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {s.Refresh},
+		}
 		if err := c.exchange(ctx, key, form, &s); err != nil {
 			return nil, err
 		}
+
 		token = s.accessToken()
 		return json.Marshal(s)
 	})
@@ -211,16 +242,19 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 	if err != nil {
 		return failure("Cannot sign the Cloud token request.")
 	}
+
 	form.Set("client_id", clientID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
 	if err != nil {
 		return failure("Cannot create the Cloud token request.")
 	}
 	req.Header.Set("DPoP", jwt)
+
 	status, data, err := c.doIAM(req)
 	if err != nil {
 		return err
 	}
+
 	// IAM errors and transport diagnostics may contain credentials. Never echo them.
 	var reply struct {
 		Access    string `json:"access_token"`
@@ -240,6 +274,7 @@ func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Valu
 		(reply.Refresh != "" && !validToken(reply.Refresh)) {
 		return failure("Cloud IAM returned an invalid token response.")
 	}
+
 	s.Access = reply.Access
 	s.Expires = now.Add(time.Duration(reply.ExpiresIn) * time.Second)
 	if reply.Refresh != "" {
@@ -254,10 +289,12 @@ func (c Client) userInfo(ctx context.Context, access string) (string, error) {
 		return "", failure("Cannot create the Cloud user info request.")
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
+
 	status, data, err := c.doIAM(req)
 	if err != nil {
 		return "", err
 	}
+
 	var info struct {
 		Subject string `json:"sub"`
 	}
@@ -270,7 +307,13 @@ func (c Client) userInfo(ctx context.Context, access string) (string, error) {
 func (c Client) doIAM(req *http.Request) (int, []byte, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", "datalens-cli/"+buildinfo.Version)
-	client := http.Client{Transport: c.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	client := http.Client{
+		Transport: c.transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		if cause := context.Cause(req.Context()); cause != nil {
@@ -279,6 +322,7 @@ func (c Client) doIAM(req *http.Request) (int, []byte, error) {
 		return 0, nil, failure("Cannot reach Cloud IAM. Check the network connection and retry.")
 	}
 	defer res.Body.Close()
+
 	data, err := io.ReadAll(io.LimitReader(res.Body, 256<<10))
 	if err != nil {
 		return 0, nil, failure("Cannot read the response from Cloud IAM.")

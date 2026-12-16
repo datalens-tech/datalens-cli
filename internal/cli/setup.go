@@ -83,12 +83,14 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 		tokenVars = "DATALENS_OAUTH_TOKEN, " + tokenVars
 	}
 	manual := "Provide a token manually (--auth-token, " + tokenVars + ")"
+
 	const (
 		browser    = "Sign in through a browser"
 		yc         = "Yandex Cloud CLI (yc iam create-token)"
 		custom     = "Custom token command"
 		accountKey = "Service account (RSA private key file)"
 	)
+
 	options := []string{manual, custom}
 	switch profile.Installation {
 	case "cloud":
@@ -96,10 +98,12 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 	case "on-premises":
 		options = append(options, accountKey)
 	}
+
 	n, err := p.choice("How would you like to authenticate?", options...)
 	if err != nil {
 		return "", "", err
 	}
+
 	switch options[n] {
 	case browser:
 		profile.AuthType = config.AuthBrowser
@@ -130,6 +134,7 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 		profile.ServiceAccount = account
 		return "Service account", "", nil
 	}
+
 	question := "Command that prints a token: "
 	for {
 		value, err := p.line(question)
@@ -241,15 +246,22 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 		if selected := a.options.LookupEnv("DATALENS_PROFILE"); selected != "" && selected != name {
 			hint += "DATALENS_PROFILE overrides the active profile. Unset it to use this profile by default.\n"
 		}
+
 		saved := profileContext{Profile: profile, name: name, dir: store.Dir}
-		if err := a.profileCreated(ctx, saved, fmt.Sprintf("Created and activated profile %s.\n%s", name, hint)); err != nil || profile.AuthType != config.AuthBrowser {
+		if err := a.profileCreated(
+			ctx,
+			saved,
+			fmt.Sprintf("Created and activated profile %s.\n%s", name, hint),
+		); err != nil || profile.AuthType != config.AuthBrowser {
 			return err
 		}
+
 		if !hasTimeout {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, loginTimeout)
 			defer cancel()
 		}
+
 		if err := a.login(ctx, saved); err != nil {
 			fmt.Fprintf(p.out, "To retry sign-in, run 'datalens auth login --profile=%s'.\n", name)
 			return err

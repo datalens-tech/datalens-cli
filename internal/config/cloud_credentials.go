@@ -186,35 +186,34 @@ func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error
 		return nil, err
 	}
 
-	doc, err := s.Load()
-	if err != nil {
-		return nil, err
-	}
-	creds, err := s.credentials(doc.CredentialStorage)
-	if err != nil {
-		return nil, err
-	}
-	if creds.storage == "" {
-		creds.storage = storageKeyring
+	key, err := s.ReadDPoPKey()
+	if err != nil || key != nil {
+		return key, err
 	}
 
-	key, err := creds.ensureKey(ctx, generate)
-	if doc.CredentialStorage == "" && unavailable(err) {
-		creds.storage = storageFile
-		key, err = creds.ensureKey(ctx, generate)
-	}
-	if err != nil {
-		return nil, storageError(err)
-	}
-
-	if doc.CredentialStorage == "" {
-		err = s.mutate(ctx, func(current *Document) error {
-			current.CredentialStorage = creds.storage
-			return nil
-		})
+	// Recheck the storage and key under the config lock before generating a shared key.
+	err = s.mutate(ctx, func(doc *Document) error {
+		creds, err := s.credentials(doc.CredentialStorage)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		if creds.storage == "" {
+			creds.storage = storageKeyring
+		}
+
+		key, err = creds.ensureKey(ctx, generate)
+		if doc.CredentialStorage == "" && unavailable(err) {
+			creds.storage = storageFile
+			key, err = creds.ensureKey(ctx, generate)
+		}
+		if err != nil {
+			return storageError(err)
+		}
+		doc.CredentialStorage = creds.storage
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return key, nil
 }

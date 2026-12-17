@@ -25,6 +25,31 @@ func browserStore(t *testing.T) Store {
 
 func testKey() ([]byte, error) { return []byte("private-key-secret"), nil }
 
+func TestConcurrentDPoPKeyInitialization(t *testing.T) {
+	store := browserStore(t)
+	ctx := t.Context()
+	key, err := store.EnsureDPoPKey(ctx, func() ([]byte, error) {
+		// Start a second sign-in while the first key is still being generated.
+		_, err := store.EnsureDPoPKey(ctx, func() ([]byte, error) {
+			t.Fatal("second sign-in started generating another key")
+			return nil, nil
+		})
+		requireCode(t, err, "CONFIG_LOCKED")
+		return testKey()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(store.Dir, ".config.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.EnsureDPoPKey(ctx, testKey)
+	if err != nil || !bytes.Equal(saved, key) {
+		t.Fatalf("expected to reuse the key while config is locked: %v", err)
+	}
+}
+
 func TestSharedKeyInitialization(t *testing.T) {
 	store := browserStore(t)
 	key, err := store.EnsureDPoPKey(t.Context(), testKey)

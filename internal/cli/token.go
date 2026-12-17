@@ -44,7 +44,7 @@ func (a *app) resolveToken(cmd *cobra.Command, profile profileContext) (string, 
 		}
 
 		var stderr io.Writer
-		if a.format == "text" {
+		if a.format != "json" {
 			stderr = &commandStream{ctx: cmd.Context(), dest: cmd.ErrOrStderr()}
 		}
 		return runTokenCommand(cmd.Context(), profile.TokenCommand, stderr)

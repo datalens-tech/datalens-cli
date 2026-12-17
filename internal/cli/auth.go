@@ -150,7 +150,7 @@ func (a *app) sessionToken(cmd *cobra.Command, profile profileContext) (cloudaut
 
 	var problem *output.Error
 	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" ||
-		a.nonInteractive || a.format != "text" || !a.options.OutputsAreTerminals || a.inCI() {
+		a.nonInteractive || a.format == "json" || !a.options.OutputsAreTerminals || a.inCI() {
 		return token, err
 	}
 

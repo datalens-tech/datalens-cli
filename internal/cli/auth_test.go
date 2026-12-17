@@ -405,6 +405,11 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 		t.Fatal(r)
 	}
 
+	opts.In = strings.NewReader("no\n")
+	if r := run("lakehouse", "jobs", "get", "--job-id=job-1", "--format=table"); r.code != 3 || !strings.Contains(r.stderr, "Press Enter") {
+		t.Fatal(r)
+	}
+
 	opts.In = strings.NewReader("\n")
 	opts.OpenBrowser = browserCallback("code=secret-code")
 	var exchanges, calls int

@@ -132,8 +132,16 @@ func (c credentials) path(account string) string {
 
 func (c credentials) remove(account string) error {
 	if c.storage == storageKeyring {
-		if err := keyring.Delete(c.service, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		if err := keyring.Delete(c.service, account); err != nil {
+			if errors.Is(err, keyring.ErrNotFound) {
+				return nil
+			}
 			return storageError(err)
+		}
+
+		// Secret Service can report success when the user dismisses the deletion prompt.
+		if _, err := keyring.Get(c.service, account); !errors.Is(err, keyring.ErrNotFound) {
+			return failure("CONFIG_IO", "Could not clear the local Cloud session. Please try again.")
 		}
 	}
 	if c.storage == storageFile {

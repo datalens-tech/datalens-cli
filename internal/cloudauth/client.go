@@ -194,9 +194,17 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 		return AccessToken{}, err
 	}
 
-	// IAM may have invalidated the old refresh token before cancellation.
-	if err := c.saveSession(context.WithoutCancel(ctx), current); err != nil {
+	encoded, err := json.Marshal(current)
+	if err != nil {
 		return AccessToken{}, err
+	}
+	// IAM may have invalidated the old refresh token before cancellation.
+	saved, err := c.store.SaveRefreshedSession(context.WithoutCancel(ctx), c.name, c.profile, encoded)
+	if err != nil {
+		return AccessToken{}, err
+	}
+	if !saved {
+		return AccessToken{}, c.loginRequired()
 	}
 	if err := context.Cause(ctx); err != nil {
 		return AccessToken{}, err

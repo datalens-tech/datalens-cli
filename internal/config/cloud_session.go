@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"time"
 )
 
 // Hash names so that profiles also remain distinct on case-insensitive filesystems.
@@ -14,21 +16,67 @@ func sessionAccount(name string) string {
 	return fmt.Sprintf("session-%x", sha256.Sum256([]byte(name)))
 }
 
+func (s Store) lockSession(ctx context.Context, name string) (func(), error) {
+	dir, err := s.directory()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := inspect(dir, true); err != nil {
+		return nil, safeIO(err, "Cannot access the configuration directory.")
+	}
+
+	filename := "." + sessionAccount(name) + ".lock"
+	path := filepath.Join(dir, filename)
+	busy := failure("SESSION_LOCKED", fmt.Sprintf(
+		"Cloud session is locked. If no other DataLens CLI command is running, remove %s from the configuration directory.", filename))
+	wait, cancel := context.WithTimeoutCause(ctx, 5*time.Second, busy)
+	defer cancel()
+	for {
+		if err := context.Cause(wait); err != nil {
+			return nil, err
+		}
+		unlock, err := tryLockFile(path)
+		if err == nil {
+			return unlock, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, failure("CONFIG_IO", "Cannot lock the Cloud session.")
+		}
+		select {
+		case <-wait.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func (s Store) ReadSession(name string) ([]byte, error) {
 	return s.readCredential(sessionAccount(name))
 }
 
+func (s Store) sessionCredentials(doc Document, name string, expected Profile) (credentials, error) {
+	entry, ok := doc.Profiles[name]
+	if !ok || entry.AuthType != AuthBrowser || !reflect.DeepEqual(entry.Profile, expected) {
+		return credentials{}, failure("PROFILE_CHANGED", "The profile changed. Review its settings and retry.")
+	}
+	return s.credentials(doc.CredentialStorage)
+}
+
 func (s Store) SaveSession(ctx context.Context, name string, expected Profile, subjectID string, data []byte) error {
-	if err := context.Cause(ctx); err != nil {
+	unlock, err := s.lockSession(ctx, name)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	save := func(doc Document) error {
-		entry, ok := doc.Profiles[name]
-		if !ok || entry.AuthType != AuthBrowser || !reflect.DeepEqual(entry.Profile, expected) {
-			return failure("PROFILE_CHANGED", "The profile changed. Review its settings and retry.")
+		creds, err := s.sessionCredentials(doc, name, expected)
+		if err != nil {
+			return err
 		}
-		return s.writeSession(ctx, name, doc.CredentialStorage, data)
+		if err := creds.set(ctx, sessionAccount(name), data); err != nil {
+			return storageError(err)
+		}
+		return nil
 	}
 
 	if expected.SubjectID != "" {
@@ -50,21 +98,42 @@ func (s Store) SaveSession(ctx context.Context, name string, expected Profile, s
 	})
 }
 
-func (s Store) writeSession(ctx context.Context, name, storage string, data []byte) error {
-	creds, err := s.credentials(storage)
+// A refresh that finishes after logout must not recreate the session.
+func (s Store) SaveRefreshedSession(ctx context.Context, name string, expected Profile, updated []byte) (bool, error) {
+	unlock, err := s.lockSession(ctx, name)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := creds.set(ctx, sessionAccount(name), data); err != nil {
-		return storageError(err)
+	defer unlock()
+
+	doc, err := s.Load()
+	if err != nil {
+		return false, err
 	}
-	return nil
+	creds, err := s.sessionCredentials(doc, name, expected)
+	if err != nil {
+		return false, err
+	}
+	account := sessionAccount(name)
+	current, err := creds.get(account)
+	if err != nil {
+		return false, storageError(err)
+	}
+	if current == nil {
+		return false, nil
+	}
+	if err := creds.set(ctx, account, updated); err != nil {
+		return false, storageError(err)
+	}
+	return true, nil
 }
 
 func (s Store) DeleteSession(ctx context.Context, name string) error {
-	if err := context.Cause(ctx); err != nil {
+	unlock, err := s.lockSession(ctx, name)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	doc, err := s.Load()
 	if err != nil {

@@ -236,6 +236,35 @@ func TestLoginAndRefresh(t *testing.T) {
 	}
 }
 
+func TestLateRefreshDoesNotRestoreLoggedOutSession(t *testing.T) {
+	ctx := t.Context()
+	client := testClient(t)
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		if r.FormValue("grant_type") == "refresh_token" {
+			if err := client.store.DeleteSession(ctx, client.name); err != nil {
+				t.Fatal(err)
+			}
+			return response(200, `{"access_token":"late","refresh_token":"rotated","expires_in":3600}`), nil
+		}
+		return response(200, `{"access_token":"initial","refresh_token":"original","expires_in":1}`), nil
+	})
+	if err := client.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := client.Token(ctx)
+	var problem *output.Error
+	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" || token.Value != "" {
+		t.Fatalf("expected sign-in after logout, got %v", err)
+	}
+	if data, err := client.store.ReadSession(client.name); err != nil || data != nil {
+		t.Fatal("late refresh restored the deleted session")
+	}
+}
+
 func TestLoginAndRefreshFailuresPreserveSession(t *testing.T) {
 	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	t.Cleanup(keyring.MockInit)

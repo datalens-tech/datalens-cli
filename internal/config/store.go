@@ -272,11 +272,31 @@ func (d Document) CheckDeletable(name string) error {
 }
 
 func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) (empty bool, err error) {
+	if expected == nil {
+		if err := context.Cause(ctx); err != nil {
+			return false, err
+		}
+		doc, err := s.Load()
+		if err != nil {
+			return false, err
+		}
+		profile := doc.Profiles[name]
+		expected = &profile
+	}
+	// Take the session lock first so waiting for it never blocks other profiles.
+	if expected.AuthType == AuthBrowser {
+		unlock, err := s.lockSession(ctx, name)
+		if err != nil {
+			return false, err
+		}
+		defer unlock()
+	}
+
 	err = s.mutate(ctx, func(doc *Document) error {
 		if err := doc.CheckDeletable(name); err != nil {
 			return err
 		}
-		if expected != nil && !reflect.DeepEqual(*expected, doc.Profiles[name]) {
+		if !reflect.DeepEqual(*expected, doc.Profiles[name]) {
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
 
@@ -294,6 +314,19 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		return nil
 	})
 	return empty && err == nil, err
+}
+
+func tryLockFile(path string) (func(), error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	unlock := func() { os.Remove(path) }
+	if err := file.Close(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 func (s Store) mutate(ctx context.Context, change func(*Document) error) error {
@@ -314,18 +347,14 @@ func (s Store) mutate(ctx context.Context, change func(*Document) error) error {
 	if err != nil {
 		return safeIO(err, "Cannot access the configuration directory.")
 	}
-	lockPath := filepath.Join(dir, ".config.lock")
-	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	unlock, err := tryLockFile(filepath.Join(dir, ".config.lock"))
 	if errors.Is(err, os.ErrExist) {
 		return failure("CONFIG_LOCKED", "Configuration is locked by another command; if none is running, remove the stale .config.lock file.")
 	}
 	if err != nil {
 		return failure("CONFIG_IO", "Cannot lock the configuration.")
 	}
-	defer os.Remove(lockPath)
-	if err := lock.Close(); err != nil {
-		return failure("CONFIG_IO", "Cannot lock the configuration.")
-	}
+	defer unlock()
 	doc, err := s.Load()
 	if err != nil {
 		return err

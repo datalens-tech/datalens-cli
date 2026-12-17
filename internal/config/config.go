@@ -16,10 +16,18 @@ const SchemaVersion = 2
 const NoProfilesMessage = "No profiles configured. Run 'datalens setup' or 'datalens profiles create work --installation-type=cloud'."
 
 const (
-	cloudUI  = "https://datalens.ru"
-	cloudAPI = "https://api.datalens.tech"
-	teamUI   = "https://datalens.yandex-team.ru"
-	teamAPI  = "https://api.datalens.yandex.net"
+	cloudUI    = "https://datalens.ru"
+	cloudAPI   = "https://api.datalens.tech"
+	cloudOAuth = "https://auth.yandex.cloud"
+	teamUI     = "https://datalens.yandex-team.ru"
+	teamAPI    = "https://api.datalens.yandex.net"
+)
+
+const (
+	AuthBrowser        = "browser"
+	AuthManual         = "manual"
+	AuthServiceAccount = "service-account"
+	AuthTokenCommand   = "token-command"
 )
 
 type Profile struct {
@@ -27,6 +35,9 @@ type Profile struct {
 	Endpoint       string          `json:"endpoint"`
 	APIEndpoint    string          `json:"apiEndpoint,omitempty"`
 	OrganizationID string          `json:"organizationId,omitempty"`
+	SubjectID      string          `json:"subjectId,omitempty"`
+	OAuthEndpoint  string          `json:"oauthEndpoint,omitempty"`
+	AuthType       string          `json:"authType"`
 	TokenCommand   []string        `json:"tokenCommand,omitempty"`
 	ServiceAccount *ServiceAccount `json:"serviceAccount,omitempty"`
 }
@@ -46,9 +57,10 @@ func (p Profile) RequiresOrganization() bool {
 }
 
 type Document struct {
-	Version        int                     `json:"version"`
-	CurrentProfile string                  `json:"currentProfile,omitempty"`
-	Profiles       map[string]SavedProfile `json:"profiles"`
+	Version           int                     `json:"version"`
+	CurrentProfile    string                  `json:"currentProfile,omitempty"`
+	CredentialStorage string                  `json:"credentialStorage,omitempty"`
+	Profiles          map[string]SavedProfile `json:"profiles"`
 }
 
 type Error struct {
@@ -68,11 +80,22 @@ func ValidProfileName(name string) bool {
 	return profileName.MatchString(name) && name != "." && name != ".."
 }
 
+func ValidSubjectID(id string) bool {
+	return id != "" && len(id) <= 255 && !strings.ContainsFunc(id, func(r rune) bool { return r < '!' || r > '~' })
+}
+
 func validateTokenArgument(arg string) error {
 	if !utf8.ValidString(arg) || strings.ContainsFunc(arg, unicode.IsControl) {
 		return failure("PROFILE_INVALID", "Token command arguments must be valid UTF-8 without control characters.")
 	}
 	return nil
+}
+
+func NormalizeOrganizationID(id string) (string, error) {
+	if strings.ContainsFunc(id, func(r rune) bool { return r < 32 || r == 127 }) {
+		return "", failure("PROFILE_INVALID", "Profile settings must not contain control characters.")
+	}
+	return strings.TrimSpace(id), nil
 }
 
 func NormalizeProfile(p Profile) (Profile, error) {
@@ -84,13 +107,14 @@ func NormalizeProfile(p Profile) (Profile, error) {
 			return Profile{}, err
 		}
 	}
-	if strings.ContainsFunc(p.OrganizationID, func(r rune) bool { return r < 32 || r == 127 }) {
-		return Profile{}, failure("PROFILE_INVALID", "Profile settings must not contain control characters.")
+	org, err := NormalizeOrganizationID(p.OrganizationID)
+	if err != nil {
+		return Profile{}, err
 	}
 	p.Installation = strings.TrimSpace(p.Installation)
 	p.Endpoint = strings.TrimSpace(p.Endpoint)
 	p.APIEndpoint = strings.TrimSpace(p.APIEndpoint)
-	p.OrganizationID = strings.TrimSpace(p.OrganizationID)
+	p.OrganizationID = org
 
 	switch p.Installation {
 	case "", "cloud", "yateam", "on-premises", "stackland":
@@ -136,12 +160,63 @@ func NormalizeProfile(p Profile) (Profile, error) {
 	if !p.RequiresOrganization() && p.OrganizationID != "" {
 		return Profile{}, failure("PROFILE_INVALID", "Organization IDs are supported only for Cloud and Stackland profiles.")
 	}
+
+	if p.APIEndpoint == "" {
+		p.APIEndpoint = api
+	} else {
+		endpoint, err := normalizeEndpoint(p.APIEndpoint)
+		if err != nil {
+			return Profile{}, err
+		}
+		p.APIEndpoint = endpoint.String()
+	}
+
+	if p.Installation == "cloud" {
+		oauth, err := normalizeEndpoint(cmp.Or(strings.TrimSpace(p.OAuthEndpoint), cloudOAuth))
+		if err != nil {
+			return Profile{}, err
+		}
+		p.OAuthEndpoint = oauth.String()
+	} else if p.OAuthEndpoint != "" {
+		return Profile{}, failure("PROFILE_INVALID", "--oauth-endpoint requires a Cloud profile.")
+	}
+
+	if p.AuthType == "" {
+		switch {
+		case p.TokenCommand != nil:
+			p.AuthType = AuthTokenCommand
+		case p.ServiceAccount != nil:
+			p.AuthType = AuthServiceAccount
+		case p.Installation == "cloud":
+			p.AuthType = AuthBrowser
+		default:
+			p.AuthType = AuthManual
+		}
+	}
+
+	switch p.AuthType {
+	case AuthBrowser:
+		if p.Installation != "cloud" {
+			return Profile{}, failure("PROFILE_INVALID", "Browser sign-in requires a Cloud profile.")
+		}
+	case AuthTokenCommand, AuthManual, AuthServiceAccount:
+	default:
+		return Profile{}, failure("PROFILE_INVALID", "Use browser, manual, token-command, or service-account for --auth-type.")
+	}
+
+	if p.SubjectID != "" && (p.AuthType != AuthBrowser || !ValidSubjectID(p.SubjectID)) {
+		return Profile{}, failure("PROFILE_INVALID", "Only Cloud browser profiles can have a subjectId. Check the ID or remove it.")
+	}
+	if (p.AuthType == AuthTokenCommand) != (p.TokenCommand != nil) {
+		return Profile{}, failure("PROFILE_INVALID", "The token-command type requires --token-cmd. Other types cannot use it.")
+	}
+	if (p.AuthType == AuthServiceAccount) != (p.ServiceAccount != nil) {
+		return Profile{}, failure("PROFILE_INVALID", "Supply service account settings only for --auth-type=service-account.")
+	}
+
 	if p.ServiceAccount != nil {
 		if p.Installation != "on-premises" {
 			return Profile{}, failure("PROFILE_INVALID", "Service account keys are supported only for on-premises profiles.")
-		}
-		if p.TokenCommand != nil {
-			return Profile{}, failure("PROFILE_INVALID", "Choose either a service account key or --token-cmd for this profile.")
 		}
 		account := *p.ServiceAccount
 		for _, value := range []string{account.ID, account.KeyID, account.PrivateKeyFile} {
@@ -156,15 +231,6 @@ func NormalizeProfile(p Profile) (Profile, error) {
 			return Profile{}, failure("PROFILE_INVALID", "Cannot resolve the private key file path.")
 		}
 		p.ServiceAccount = &account
-	}
-	if p.APIEndpoint == "" {
-		p.APIEndpoint = api
-	} else {
-		endpoint, err := normalizeEndpoint(p.APIEndpoint)
-		if err != nil {
-			return Profile{}, err
-		}
-		p.APIEndpoint = endpoint.String()
 	}
 	return p, nil
 }

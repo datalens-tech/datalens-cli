@@ -11,67 +11,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
-func TestResolveToken(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(path, []byte("from-file\r\n"), 0600); err != nil {
+func testRPCClient(t *testing.T, profile config.Profile, transport http.RoundTripper, token string) Client {
+	t.Helper()
+	profile, err := config.NormalizeProfile(profile)
+	if err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"DATALENS_TOKEN": "from-env", "DATALENS_TOKEN_PATH": path}
-	lookup := func(name string) string { return env[name] }
-	profile := config.Profile{Installation: "yateam"}
-	explicit := "from-flag"
-	check := func(flag *string, want string) {
-		t.Helper()
-		got, err := ResolveToken(t.Context(), nil, flag, profile, lookup, nil)
-		if err != nil || got != want {
-			t.Fatalf("got %q, %v; want %q", got, err, want)
-		}
-	}
-	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
-	check(&explicit, "from-flag")
-	check(nil, "from-oauth")
-	explicit = ""
-	_, err := ResolveToken(t.Context(), nil, &explicit, profile, lookup, nil)
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	env["DATALENS_OAUTH_TOKEN"] = "invalid token"
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	delete(env, "DATALENS_OAUTH_TOKEN")
-	check(nil, "from-env")
-	delete(env, "DATALENS_TOKEN")
-	check(nil, "from-file")
-	if err := os.WriteFile(path, []byte("first\nsecond\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
-	env["DATALENS_TOKEN_PATH"] = filepath.Dir(path)
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
-	requireCode(t, err, "AUTH_TOKEN_FILE_INVALID", 2)
-	delete(env, "DATALENS_TOKEN_PATH")
-	_, err = ResolveToken(t.Context(), nil, nil, profile, lookup, nil)
-	requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
-	if !strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
-		t.Fatal("missing YaTeam token hint")
-	}
-	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
-	for _, installation := range []string{"cloud", "on-premises", "stackland"} {
-		_, err := ResolveToken(t.Context(), nil, nil, config.Profile{Installation: installation}, lookup, nil)
-		requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
-		if strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
-			t.Errorf("unexpected YaTeam token hint for %s", installation)
-		}
-	}
+	return Client{Profile: profile, Transport: transport, Token: token}
 }
 
 func TestRPCInstallationHeadersAndPayload(t *testing.T) {
@@ -103,13 +58,8 @@ func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := config.Profile{Installation: test.installation, APIEndpoint: srv.URL + "/custom/api/", Endpoint: srv.URL, OrganizationID: test.org}
-			if test.org != "" {
-				missingOrg := p
-				missingOrg.OrganizationID = ""
-				_, err := Call(t.Context(), srv.Client().Transport, missingOrg, "getDetails", json.RawMessage(args), new("fake-token"), nil, nil)
-				requireCode(t, err, "ORGANIZATION_REQUIRED", 2)
-			}
-			res, err := Call(t.Context(), srv.Client().Transport, p, "getDetails", json.RawMessage(args), new("fake-token"), nil, nil)
+			client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
+			res, err := client.Call(t.Context(), "getDetails", json.RawMessage(args))
 			if err != nil || string(res) != "[9007199254740993]" {
 				t.Fatalf("got %s, %v", res, err)
 			}
@@ -149,7 +99,8 @@ func TestRPCErrorHandling(t *testing.T) {
 			io.WriteString(w, tc.body)
 		}))
 		p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-		_, err := Call(t.Context(), srv.Client().Transport, p, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+		client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
+		_, err := client.Call(t.Context(), "test", json.RawMessage("{}"))
 		srv.Close()
 		requireCode(t, err, tc.code, tc.exit)
 		if strings.Contains(err.Error(), "server-only-detail") {
@@ -181,6 +132,27 @@ func TestPermanentTransportError(t *testing.T) {
 	}
 }
 
+func TestRPCRequestTimeoutDuringResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {
+			body := responseReaderFunc(func([]byte) (int, error) {
+				<-r.Context().Done()
+				return 0, r.Context().Err()
+			})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+		})
+		client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
+		client.RequestTimeout = time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := client.Call(ctx, "getDetails", json.RawMessage("{}"))
+		requireCode(t, err, "API_REQUEST_TIMEOUT", 1)
+		if ctx.Err() != nil {
+			t.Fatal("request timeout cancelled the command")
+		}
+	})
+}
+
 func TestRPCCancelDuringResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -193,9 +165,10 @@ func TestRPCCancelDuringResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
+	client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
 	done := make(chan error, 1)
 	go func() {
-		_, err := Call(ctx, srv.Client().Transport, p, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+		_, err := client.Call(ctx, "test", json.RawMessage("{}"))
 		done <- err
 	}()
 	select {
@@ -223,8 +196,8 @@ func TestRPCCancelAtResponseEOF(t *testing.T) {
 	transport := exchangeTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 	})
-	profile := config.Profile{Installation: "yateam"}
-	result, err := Call(ctx, transport, profile, "test", json.RawMessage("{}"), new("fake-token"), nil, nil)
+	client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
+	result, err := client.Call(ctx, "test", json.RawMessage("{}"))
 	if result != nil || !errors.Is(err, cause) {
 		t.Fatalf("got %s, %v; want cancellation cause %v", result, err, cause)
 	}

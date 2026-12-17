@@ -300,7 +300,7 @@ func reportJobExecution(
 ) error {
 	instanceID := operation.JobInstanceID()
 	if operation.Error != nil {
-		return executionOperationFailure(session.Client, operation)
+		return executionOperationFailure(operation)
 	}
 	if instanceID == "" {
 		return jobs.InvalidOperationResponse()

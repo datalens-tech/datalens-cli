@@ -76,7 +76,7 @@ func deleteJob(
 		return err
 	}
 	if completed.Error != nil {
-		return OperationFailure(session.Client, completed.Error, "JOB_DELETE_FAILED", "Job deletion failed.")
+		return OperationFailure(completed.Error, "JOB_DELETE_FAILED", "Job deletion failed.")
 	}
 	result := struct {
 		JobID       string `json:"jobId"`

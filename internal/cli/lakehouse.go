@@ -22,27 +22,13 @@ func (a *app) lakehouseSession(cmd *cobra.Command) (lakehouse.Session, error) {
 	if err != nil {
 		return lakehouse.Session{}, err
 	}
-	client := api.LakehouseClient{
-		Profile:   profile.Profile,
-		LookupEnv: a.options.LookupEnv,
-		Transport: a.options.Transport,
-	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		client.Profile.OrganizationID = client.LookupEnv("DATALENS_ORG_ID")
-	}
-	if cmd.Flags().Changed("auth-token") {
-		client.ExplicitToken = &a.authToken
-	}
-	if a.format != "json" {
-		client.HelperStderr = &commandStream{ctx: cmd.Context(), dest: cmd.ErrOrStderr()}
-	}
-	client, err = client.WithResolvedToken(cmd.Context())
+	client, err := a.apiClient(cmd, profile)
 	if err != nil {
 		return lakehouse.Session{ProfileName: profile.name}, err
 	}
 	return lakehouse.Session{
 		ProfileName: profile.name,
-		Client:      client,
+		Client:      api.LakehouseClient{Client: client},
 		Output:      &a.writer,
 	}, nil
 }

@@ -107,7 +107,7 @@ func TestRPCExternalInputFailures(t *testing.T) {
 func TestRPCDefaultTimeoutExcludesOnlySchemaRefresh(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
 	store := config.Store{Dir: dir}
-	if err := store.Create(t.Context(), "work", config.Profile{Installation: "cloud", OrganizationID: "org"}); err != nil {
+	if err := store.Create(t.Context(), "work", config.Profile{Installation: "cloud", OrganizationID: "org", AuthType: config.AuthManual}); err != nil {
 		t.Fatal(err)
 	}
 	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir, "DATALENS_TOKEN": "token"})

@@ -15,32 +15,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
 type LakehouseClient struct {
-	Profile        config.Profile
-	ExplicitToken  *string
-	LookupEnv      func(string) string
-	HelperStderr   io.Writer
-	Transport      http.RoundTripper
-	RequestTimeout time.Duration
-}
-
-// WithResolvedToken returns a client that reuses the selected token for the current command.
-func (client LakehouseClient) WithResolvedToken(ctx context.Context) (LakehouseClient, error) {
-	profile, err := normalizeRPCProfile(client.Profile)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	token, err := ResolveToken(ctx, client.Transport, client.ExplicitToken, profile, client.LookupEnv, client.HelperStderr)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	client.Profile = profile
-	client.ExplicitToken = &token
-	return client, nil
+	Client
 }
 
 type FileDeclaration struct {
@@ -206,10 +185,6 @@ type OperationError struct {
 	Message string `json:"message"`
 }
 
-func (failure OperationError) DisplayMessage(credential string) string {
-	return safeErrorMessage(failure.Message, credential)
-}
-
 func (client LakehouseClient) ParseJobConfig(ctx context.Context, yamlConfig string) (JobFileDeclarations, error) {
 	request := struct {
 		YAMLConfig string `json:"yamlConfig"`
@@ -227,7 +202,7 @@ func (client LakehouseClient) CreateJob(
 	if err != nil {
 		return JobOperation{}, err
 	}
-	return decodeJobOperation(raw, "createLakehouseJob")
+	return client.decodeJobOperation(raw, "createLakehouseJob")
 }
 
 func (client LakehouseClient) callCreateJob(
@@ -240,10 +215,7 @@ func (client LakehouseClient) callCreateJob(
 	}
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	rpcRequest, token, err := newRPCRequest(
-		requestCtx, client.Transport, client.Profile, "createLakehouseJob", payload,
-		client.ExplicitToken, client.LookupEnv, client.HelperStderr,
-	)
+	rpcRequest, err := client.newRPCRequest(requestCtx, "createLakehouseJob", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -253,9 +225,9 @@ func (client LakehouseClient) callCreateJob(
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusBadRequest {
-		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, token)
+		return nil, readCreateJobBadRequest(ctx, response, cancelRequest, client.Token)
 	}
-	return readRPCResponse(ctx, response, cancelRequest, token)
+	return readRPCResponse(ctx, response, cancelRequest, client.Token)
 }
 
 func readCreateJobBadRequest(
@@ -491,8 +463,8 @@ func (client LakehouseClient) decodeJobInstanceState(raw jsontext.Value) (JobIns
 	if !knownJobInstanceStatus(state.Status) {
 		return JobInstanceState{}, invalidLakehouseResponse(getJobInstanceAction)
 	}
-	if (state.Status == "ERROR" || state.Status == "CANCELLED") && client.ExplicitToken != nil {
-		state.StatusDetails = safeErrorMessage(state.StatusDetails, *client.ExplicitToken)
+	if state.Status == "ERROR" || state.Status == "CANCELLED" {
+		state.StatusDetails = safeErrorMessage(state.StatusDetails, client.Token)
 	} else {
 		state.StatusDetails = ""
 	}
@@ -828,11 +800,14 @@ func (client LakehouseClient) requestOperation(
 	if err != nil {
 		return JobOperation{}, err
 	}
-	return decodeJobOperation(raw, action)
+	return client.decodeJobOperation(raw, action)
 }
 
-func decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
+func (client LakehouseClient) decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
 	operation, err := parseJobOperation(raw)
+	if operation.Error != nil {
+		operation.Error.Message = safeErrorMessage(operation.Error.Message, client.Token)
+	}
 	if err != nil {
 		return operation, invalidLakehouseResponse(action)
 	}
@@ -898,17 +873,11 @@ func (client LakehouseClient) call(
 	action string,
 	request any,
 ) (json.RawMessage, error) {
-	if client.RequestTimeout > 0 {
-		timeout := &output.Error{Code: "API_REQUEST_TIMEOUT", Message: action + " request timed out.", ExitCode: 1}
-		requestCtx, cancel := context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
-		defer cancel()
-		ctx = requestCtx
-	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	return Call(ctx, client.Transport, client.Profile, action, payload, client.ExplicitToken, client.LookupEnv, client.HelperStderr)
+	return client.Call(ctx, action, payload)
 }
 
 func decodeLakehouseResponse(raw json.RawMessage, action string, response any) error {

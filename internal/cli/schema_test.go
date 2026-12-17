@@ -71,7 +71,7 @@ func TestSchemaUpdateRecoversProfileAndPreservesWorkingCopy(t *testing.T) {
 		t.Helper()
 		return execute(t.Context(), options, append(args, "--format=json")...)
 	}
-	created := run("profiles", "create", "work", "--installation-type=cloud")
+	created := run("profiles", "create", "work", "--installation-type=cloud", "--auth-type=manual")
 	if created.code != 0 || created.stderr != "" {
 		t.Fatalf("profile was not saved after the failed download: %#v", created)
 	}

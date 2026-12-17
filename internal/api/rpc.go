@@ -12,13 +12,20 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/datalens-tech/datalens-cli/internal/buildinfo"
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
+
+type Client struct {
+	Profile        config.Profile
+	Transport      http.RoundTripper
+	Token          string `json:"-"`
+	RequestTimeout time.Duration
+}
 
 var actionName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]*$")
 
@@ -40,80 +47,63 @@ func ValidateRPC(action string, args json.RawMessage) error {
 	return nil
 }
 
-func Call(
-	ctx context.Context,
-	transport http.RoundTripper,
-	profile config.Profile,
-	action string,
-	args json.RawMessage,
-	explicitToken *string,
-	lookupEnv func(string) string,
-	helperStderr io.Writer,
-) (json.RawMessage, error) {
+func (client Client) Call(ctx context.Context, action string, args json.RawMessage) (json.RawMessage, error) {
+	if client.RequestTimeout > 0 {
+		timeout := &output.Error{
+			Code:     "API_REQUEST_TIMEOUT",
+			Message:  action + " request timed out.",
+			ExitCode: 1,
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
+		defer cancel()
+	}
+
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	request, token, err := newRPCRequest(requestCtx, transport, profile, action, args, explicitToken, lookupEnv, helperStderr)
+	request, err := client.newRPCRequest(requestCtx, action, args)
 	if err != nil {
 		return nil, err
 	}
-	response, err := sendRPCRequest(transport, request)
+
+	response, err := sendRPCRequest(client.Transport, request)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	return readRPCResponse(ctx, response, cancelRequest, token)
+	return readRPCResponse(ctx, response, cancelRequest, client.Token)
 }
 
-func newRPCRequest(
-	ctx context.Context,
-	transport http.RoundTripper,
-	profile config.Profile,
-	action string,
-	args json.RawMessage,
-	explicitToken *string,
-	lookupEnv func(string) string,
-	helperStderr io.Writer,
-) (*http.Request, string, error) {
+func (client Client) newRPCRequest(ctx context.Context, action string, args json.RawMessage) (*http.Request, error) {
 	if err := ValidateRPC(action, args); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	profile, err := normalizeRPCProfile(profile)
-	if err != nil {
-		return nil, "", err
-	}
-	target := strings.TrimRight(profile.RPCBaseURL(), "/") + "/rpc/" + action
+
+	profile := client.Profile
+	target := profile.RPCBaseURL() + "/rpc/" + action
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(args))
 	if err != nil {
-		return nil, "", &output.Error{Code: "PROFILE_INVALID", Message: "Cannot build a request with the configured API endpoint.", ExitCode: 2}
+		return nil, &output.Error{
+			Code:     "PROFILE_INVALID",
+			Message:  "Cannot build a request with the configured API endpoint.",
+			ExitCode: 2,
+		}
 	}
+
 	if profile.RequiresOrganization() {
 		req.Header.Set("x-dl-org-id", profile.OrganizationID)
 	}
-	token, err := ResolveToken(ctx, transport, explicitToken, profile, lookupEnv, helperStderr)
-	if err != nil {
-		return nil, "", err
-	}
+
 	scheme := "Bearer"
 	if profile.Installation == "yateam" {
 		scheme = "OAuth"
 	}
-	req.Header.Set("Authorization", scheme+" "+token)
+	req.Header.Set("Authorization", scheme+" "+client.Token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-dl-api-version", buildinfo.APIVersion)
 	req.Header.Set("User-Agent", "datalens-cli/"+buildinfo.Version)
-	return req, token, nil
-}
-
-func normalizeRPCProfile(profile config.Profile) (config.Profile, error) {
-	profile, err := config.NormalizeProfile(profile)
-	if err != nil {
-		return config.Profile{}, err
-	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		return config.Profile{}, &output.Error{Code: "ORGANIZATION_REQUIRED", Message: "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.", ExitCode: 2}
-	}
-	return profile, nil
+	return req, nil
 }
 
 func sendRPCRequest(transport http.RoundTripper, request *http.Request) (*http.Response, error) {

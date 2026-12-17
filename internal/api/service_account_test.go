@@ -46,7 +46,15 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeKey(&pem.Block{Type: "PRIVATE KEY", Bytes: p8})
-	p := config.Profile{APIEndpoint: "https://api.example.com/prefix/api", ServiceAccount: &config.ServiceAccount{ID: "subject", KeyID: "key", PrivateKeyFile: path}}
+	profile := config.Profile{
+		APIEndpoint: "https://api.example.com/prefix/api",
+		AuthType:    config.AuthServiceAccount,
+		ServiceAccount: &config.ServiceAccount{
+			ID:             "subject",
+			KeyID:          "key",
+			PrivateKeyFile: path,
+		},
+	}
 	enc := base64.RawURLEncoding
 	accessToken := enc.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Unix()+60))) + ".c2ln"
 	transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {
@@ -95,7 +103,7 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 		if encoding == "PKCS1" {
 			storeKey(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 		}
-		got, err := exchangeServiceAccountToken(t.Context(), transport, p)
+		got, err := ExchangeServiceAccountToken(t.Context(), transport, profile)
 		if err != nil || got != accessToken {
 			t.Fatalf("%s token exchange failed: %v", encoding, err)
 		}
@@ -120,7 +128,7 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 			}
 			return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": []string{"https://other.example/"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 		})
-		_, err := exchangeServiceAccountToken(t.Context(), tr, p)
+		_, err := ExchangeServiceAccountToken(t.Context(), tr, profile)
 		requireCode(t, err, tc.code, tc.exit)
 		if strings.Contains(err.Error(), "sensitive") {
 			t.Fatal("server response leaked")
@@ -140,7 +148,7 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 	})
-	_, err = exchangeServiceAccountToken(t.Context(), tr, p)
+	_, err = ExchangeServiceAccountToken(t.Context(), tr, profile)
 	var failure *output.Error
 	if !errors.As(err, &failure) || failure.Code != "AUTH_REJECTED" || failure.ExitCode != 3 || failure.HTTPStatus != 403 ||
 		failure.APICode != "AUTH.DENIED" || failure.APIMessage != "" || failure.RequestID != "exchange-id" {
@@ -149,7 +157,9 @@ func TestServiceAccountTokenExchange(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = exchangeServiceAccountToken(ctx, exchangeTransport(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() }), p)
+	_, err = ExchangeServiceAccountToken(ctx, exchangeTransport(func(r *http.Request) (*http.Response, error) {
+		return nil, r.Context().Err()
+	}), profile)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("token exchange lost cancellation: %v", err)
 	}

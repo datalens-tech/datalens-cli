@@ -97,7 +97,7 @@ func TestListAndDeleteInvalidProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir})
-	data := `{"version":2,"currentProfile":"bad","profiles":{"bad":{"new":"secret"},"odd\nname":null,"work":{"installationType":"cloud","tokenCommand":["tool","--key=secret"]}}}`
+	data := `{"version":2,"currentProfile":"bad","profiles":{"bad":{"new":"secret"},"odd\nname":null,"work":{"installationType":"cloud","authType":"token-command","tokenCommand":["tool","--key=secret"]}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}

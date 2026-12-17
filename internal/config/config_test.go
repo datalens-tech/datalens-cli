@@ -148,6 +148,8 @@ func TestResolveEndpoints(t *testing.T) {
 		{Profile{Installation: "yateam"}, "yateam", teamUI, teamAPI},
 		{Profile{Endpoint: "datalens.ru"}, "cloud", cloudUI, cloudAPI},
 		{Profile{Endpoint: cloudUI + "/."}, "cloud", cloudUI + "/.", cloudAPI},
+		{Profile{Installation: "cloud", Endpoint: "https://ui.example.org/dl/"}, "cloud", "https://ui.example.org/dl", "https://ui.example.org/dl/api"},
+		{Profile{Installation: "cloud", Endpoint: "https://ui.example.org", APIEndpoint: "https://api.example.org"}, "cloud", "https://ui.example.org", "https://api.example.org"},
 		{Profile{Endpoint: "https://DATALENS.YANDEX-TEAM.RU:443/workbooks/"}, "yateam", teamUI + "/workbooks", teamAPI},
 		{Profile{Endpoint: "https://DATALENS.YANDEX-TEAM.RU:443/"}, "yateam", teamUI, teamAPI},
 		{Profile{Endpoint: cloudUI + "/workbooks", APIEndpoint: "https://override.example.com/v1/"}, "cloud", cloudUI + "/workbooks", "https://override.example.com/v1"},
@@ -196,7 +198,7 @@ func TestLoadWithoutCurrentProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.Dir, "config.json")
-	const raw = `{"version":2,"profiles":{"work":{"installationType":"yateam"},"corp":{"installationType":"on-premises","endpoint":"https://bi.example.com"}}}`
+	const raw = `{"version":2,"profiles":{"work":{"installationType":"yateam","authType":"manual"},"corp":{"installationType":"on-premises","authType":"manual","endpoint":"https://bi.example.com"}}}`
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +251,7 @@ func TestLoadRenamedOnPremisesProfile(t *testing.T) {
 	if err := os.Mkdir(s.Dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	data := `{"version":2,"currentProfile":"corp","profiles":{"corp":{"installationType":"onpremise-standalone","endpoint":"https://bi.example.com"}}}`
+	data := `{"version":2,"currentProfile":"corp","profiles":{"corp":{"installationType":"onpremise-standalone","authType":"manual","endpoint":"https://bi.example.com"}}}`
 	if err := os.WriteFile(filepath.Join(s.Dir, "config.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +312,7 @@ func TestLegacyAPIVersionIsDroppedOnWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.Dir, "config.json")
-	const config = `{"version":2,"profiles":{"team":{"installationType":"yateam","apiVersion":"1"}}}`
+	const config = `{"version":2,"profiles":{"team":{"installationType":"yateam","authType":"manual","apiVersion":"1"}}}`
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +343,7 @@ func TestInvalidDocumentsArePreserved(t *testing.T) {
 		{`{"version":2,"profiles":null}`, "CONFIG_INVALID", ""},
 		{`{"version":2,"profiles":{},"unknown":true}`, "CONFIG_INVALID", ""},
 		{`{"version":2,"profiles":{},"currentProfile":"missing"}`, "CONFIG_INVALID", "Set currentProfile"},
-		{`{"version":2,"profiles":{"work":{"installationType":"yateam"}},"currentProfile":"default"}`, "CONFIG_INVALID", "Set currentProfile"},
+		{`{"version":2,"profiles":{"work":{"installationType":"yateam","authType":"manual"}},"currentProfile":"default"}`, "CONFIG_INVALID", "Set currentProfile"},
 	} {
 		t.Run(tc.content, func(t *testing.T) {
 			s := testStore(t)
@@ -610,11 +612,12 @@ func TestPrivatePermissionsAndUnsafePaths(t *testing.T) {
 func TestInvalidProfilesAreIsolatedAndPreserved(t *testing.T) {
 	for _, tc := range []struct{ raw, hint string }{
 		{`{"installation":"cloud"}`, "profile fields"},
-		{`{"installationType":"cloud","futureToken":"secret","number":9007199254740993}`, "profile fields"},
+		{`{"installationType":"cloud"}`, "authType"},
+		{`{"installationType":"cloud","authType":"manual","futureToken":"secret","number":9007199254740993}`, "profile fields"},
 		{`{"installationType":" \t "}`, "installationType"},
-		{`{"installationType":"other","tokenCommand":["secret"]}`, "Installation type must be"},
-		{`{"installationType":"cloud","endpoint":"https://datalens.ru?token=secret"}`, "Endpoints must be"},
-		{`{"installationType":"on-premises","serviceAccount":{"privateKeyFile":"secret"}}`, "serviceAccount.privateKeyFile"},
+		{`{"installationType":"other","authType":"token-command","tokenCommand":["secret"]}`, "Installation type must be"},
+		{`{"installationType":"cloud","authType":"manual","endpoint":"https://datalens.ru?token=secret"}`, "Endpoints must be"},
+		{`{"installationType":"on-premises","authType":"service-account","serviceAccount":{"privateKeyFile":"secret"}}`, "serviceAccount.privateKeyFile"},
 		{`null`, "installationType"},
 		{`"secret"`, "profile fields"},
 	} {
@@ -624,7 +627,7 @@ func TestInvalidProfilesAreIsolatedAndPreserved(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(s.Dir, "config.json")
-			data := `{"version":2,"currentProfile":"bad","profiles":{"bad":` + tc.raw + `,"team":{"installationType":"yateam"}}}`
+			data := `{"version":2,"currentProfile":"bad","profiles":{"bad":` + tc.raw + `,"team":{"installationType":"yateam","authType":"manual"}}}`
 			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -665,5 +668,50 @@ func TestInvalidProfilesAreIsolatedAndPreserved(t *testing.T) {
 				t.Fatalf("delete broken profile after unrelated writes: empty=%t, err=%v", empty, err)
 			}
 		})
+	}
+}
+
+func TestAuthenticationDefaults(t *testing.T) {
+	for _, installation := range []string{"cloud", "yateam", "on-premises", "stackland"} {
+		profile := Profile{Installation: installation, Endpoint: "https://ui.example.org"}
+		got, err := NormalizeProfile(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installation == "cloud" {
+			if got.AuthType != AuthBrowser || got.OAuthEndpoint != cloudOAuth {
+				t.Fatalf("cloud defaults: %+v", got)
+			}
+		} else if got.AuthType != AuthManual || got.OAuthEndpoint != "" {
+			t.Fatalf("unexpected defaults: %+v", got)
+		}
+
+		for _, authType := range []string{AuthManual, AuthTokenCommand} {
+			explicit := profile
+			explicit.AuthType = authType
+			if authType == AuthTokenCommand {
+				explicit.TokenCommand = []string{"tool"}
+			}
+			if got, err := NormalizeProfile(explicit); err != nil || got.AuthType != authType ||
+				!reflect.DeepEqual(got.TokenCommand, explicit.TokenCommand) {
+				t.Fatalf("%s: %+v, %v", installation, got, err)
+			}
+		}
+
+		profile.AuthType = AuthManual
+		profile.ServiceAccount = &ServiceAccount{ID: "svc", KeyID: "kid", PrivateKeyFile: "file.pem"}
+		_, err = NormalizeProfile(profile)
+		requireCode(t, err, "PROFILE_INVALID")
+	}
+}
+
+func TestSubjectIDRequiresCloudBrowserProfile(t *testing.T) {
+	for _, profile := range []Profile{
+		{Installation: "cloud", AuthType: AuthManual, SubjectID: "account-1"},
+		{Installation: "yateam", SubjectID: "account-1"},
+		{Installation: "cloud", AuthType: AuthBrowser, SubjectID: "account\n1"},
+	} {
+		_, err := NormalizeProfile(profile)
+		requireCode(t, err, "PROFILE_INVALID")
 	}
 }

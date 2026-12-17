@@ -34,20 +34,20 @@ func TestSetupCreatesActiveProfile(t *testing.T) {
 		command                                                                []string
 	}{
 		{
-			name: "Cloud defaults", answers: "\n\norg-id\n\n\n", profile: "cloud", installation: "cloud",
+			name: "Cloud yc", answers: "\n2\norg-id\n\n\n", profile: "cloud", installation: "cloud",
 			apiEndpoint: "https://api.datalens.tech", org: "org-id", authentication: "yc iam create-token", command: []string{"yc", "iam", "create-token"},
 		},
 		{
-			name: "Cloud environment", answers: "1\n2\n\nwork\nyes\n", profile: "work", installation: "cloud",
-			apiEndpoint: "https://api.datalens.tech", authentication: "DATALENS_TOKEN or DATALENS_TOKEN_PATH",
+			name: "Cloud manual", answers: "1\n4\n\nwork\nyes\n", profile: "work", installation: "cloud",
+			apiEndpoint: "https://api.datalens.tech", authentication: "Provide a token manually (--auth-token, DATALENS_TOKEN or DATALENS_TOKEN_PATH)",
 		},
 		{
 			name: "Cloud command", answers: "1\n3\nmissing-helper token\norg-id\nwork\nyes\n", profile: "work", installation: "cloud",
 			apiEndpoint: "https://api.datalens.tech", org: "org-id", authentication: "missing-helper token", command: []string{"missing-helper", "token"},
 		},
 		{
-			name: "Team environment", answers: "2\n\ninternal\nyes\n", profile: "internal", installation: "yateam",
-			apiEndpoint: "https://api.datalens.yandex.net", authentication: "DATALENS_OAUTH_TOKEN or DATALENS_TOKEN_PATH",
+			name: "Team manual", answers: "2\n\ninternal\nyes\n", profile: "internal", installation: "yateam",
+			apiEndpoint: "https://api.datalens.yandex.net", authentication: "Provide a token manually (--auth-token, DATALENS_OAUTH_TOKEN, DATALENS_TOKEN or DATALENS_TOKEN_PATH)",
 		},
 		{
 			name: "On-premises command", answers: "3\n2\nmissing-helper \"an argument\"\nhttps://example.org/dl\ncorp\nyes\n",
@@ -72,6 +72,9 @@ func TestSetupCreatesActiveProfile(t *testing.T) {
 			})
 			result := execute(t.Context(), options, "setup")
 			transcript := result.stdout + result.stderr
+			if tc.installation == "cloud" && !strings.Contains(result.stderr, "How would you like to authenticate?\n  1. Sign in through a browser\n") {
+				t.Fatal(result.stderr)
+			}
 			if requests != 1 || strings.Contains(result.stdout, "schema update") {
 				t.Fatalf("setup downloaded schema %d times: %#v", requests, result)
 			}
@@ -272,7 +275,7 @@ func TestSetupStopsBeforeFinalAnswer(t *testing.T) {
 func TestProfileCreationTimeoutDuringSchemaDownload(t *testing.T) {
 	for _, args := range [][]string{{"setup"}, {"profiles", "create", "work"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			options, store := setupOptions(t, "1\n2\n\nwork\nyes\n")
+			options, store := setupOptions(t, "1\n4\n\nwork\nyes\n")
 			options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				<-req.Context().Done()
 				return nil, req.Context().Err()

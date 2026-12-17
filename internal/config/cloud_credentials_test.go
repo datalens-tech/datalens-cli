@@ -146,6 +146,44 @@ func TestEncryptedFallback(t *testing.T) {
 	}
 }
 
+func TestDeleteInvalidBrowserProfileRemovesSession(t *testing.T) {
+	store := browserStore(t)
+	ctx := t.Context()
+	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveSession(ctx, "work", doc.Profiles["work"].Profile, "user", []byte("session")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.mutate(ctx, func(doc *Document) error {
+		entry := doc.Profiles["work"]
+		entry.APIEndpoint = "http://example.com"
+		doc.Profiles["work"] = entry
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = Resolve(doc, "work", "")
+	requireCode(t, err, "CONFIG_INVALID")
+
+	profile := doc.Profiles["work"]
+	if _, err := store.Delete(ctx, "work", &profile); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.ReadSession("work"); err != nil || data != nil {
+		t.Fatalf("expected no session after profile deletion, got %d bytes, err=%v", len(data), err)
+	}
+}
+
 func TestSaveSessionChecksOriginalProfile(t *testing.T) {
 	store := browserStore(t)
 	ctx := t.Context()

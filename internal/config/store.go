@@ -71,7 +71,7 @@ func (p *SavedProfile) UnmarshalJSON(data []byte) error {
 		reason = err.Error()
 	}
 	raw, err := json.Marshal(json.RawMessage(data))
-	*p = SavedProfile{invalid: raw, reason: reason}
+	*p = SavedProfile{AuthType: stored.AuthType, invalid: raw, reason: reason}
 	return err
 }
 

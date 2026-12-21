@@ -744,7 +744,7 @@ func mockJobOptions(t *testing.T, endpoint string, tokenCommand []string, transp
 		profile["tokenCommand"] = tokenCommand
 	}
 	data, err := json.Marshal(map[string]any{
-		"version": 2, "profiles": map[string]any{"jobs": profile}, "currentProfile": "jobs",
+		"version": 3, "profiles": map[string]any{"jobs": profile},
 	})
 	if err != nil {
 		t.Fatal(err)

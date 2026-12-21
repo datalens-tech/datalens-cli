@@ -82,7 +82,7 @@ datalens profiles create work --installation-type=cloud --organization=your-orga
 datalens profiles activate work
 ```
 
-Profile selection order is `--profile`, `DATALENS_PROFILE`, then the active profile. If the configuration omits the active profile, the CLI uses the alphabetically first saved profile. If `DATALENS_PROFILE` names a missing profile, `datalens profiles list` shows the saved profiles with a warning and leaves the selection empty. Cloud and Stackland use the organization saved with `--organization`, or `DATALENS_ORG_ID` if none was saved.
+Profile selection order is `--profile`, `DATALENS_PROFILE`, then the active profile. If no active profile is set, the CLI uses the alphabetically first saved profile. If `DATALENS_PROFILE` names a missing profile, `datalens profiles list` shows the saved profiles with a warning and leaves the selection empty. Cloud and Stackland use the organization saved with `--organization`, or `DATALENS_ORG_ID` if none was saved.
 
 Each profile stores its authentication method in `authType`. Select it with `--auth-type` or accept the default. Run `datalens profiles list` to see the method for each profile.
 
@@ -116,8 +116,9 @@ the CLI opens your browser after creating the profile.
 If you use `datalens profiles create`, the CLI prompts you to sign in
 on your first interactive API request.
 
-The CLI links your profile to the Yandex Cloud account you choose when you first sign in.
+The CLI links your profile to the Yandex Cloud account you choose when you first sign in on this computer.
 It saves your session and automatically refreshes the IAM token when needed.
+To switch accounts, delete the profile and recreate it.
 
 On first sign-in, the CLI tries to store your tokens and DPoP key in the system keyring.
 If the keyring is unavailable, the CLI asks before using encrypted files. The default is **No**.
@@ -168,12 +169,17 @@ Saved profiles carry over across releases, including major upgrades. The CLI mig
 
 ### Install locations and updates
 
-| Platform | Executable | Directory containing `config.json` |
+| Platform | Executable | Configuration directory |
 | --- | --- | --- |
 | macOS and Linux | `~/.local/bin/datalens` | `~/.config/datalens` |
 | Windows | `%LOCALAPPDATA%\Programs\DataLens\bin\datalens.exe` | `%APPDATA%\datalens` |
 
-On macOS and Linux, setting `XDG_CONFIG_HOME` to an absolute path puts profiles in `$XDG_CONFIG_HOME/datalens`. On all platforms, `DATALENS_CONFIG_DIR` takes precedence and points directly to the directory containing `config.json`. Set `DATALENS_INSTALL_DIR` to change where the installer puts the executable.
+On macOS and Linux, setting `XDG_CONFIG_HOME` to an absolute path puts profiles in `$XDG_CONFIG_HOME/datalens`. On all platforms, `DATALENS_CONFIG_DIR` takes precedence and points directly to the configuration directory. Set `DATALENS_INSTALL_DIR` to change where the installer puts the executable.
+
+The configuration directory contains two independently versioned files.
+
+- `config.json` stores the profiles you define. You can sync this file across computers.
+- `state.json` stores the active profile, credential storage choice, local IDs and Cloud account bindings. Keep it local.
 
 Rerun the installer to upgrade to the latest stable release. To install a private release from a checkout, sign in with `gh` and run `sh install.sh` or `.\install.ps1` in PowerShell.
 

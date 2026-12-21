@@ -163,7 +163,11 @@ func (a *app) listProfilesCommand() *cobra.Command {
 			} else if a.profile != "" || len(document.Profiles) > 0 {
 				selected, err = document.SelectedName(a.profile, envName)
 				if err != nil {
-					return err
+					if a.profile != "" || envName != "" {
+						return err
+					}
+					warning = err.Error()
+					text.WriteString(warning + "\n")
 				}
 			}
 			if len(document.Profiles) == 0 {
@@ -177,7 +181,9 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				if problem == "" {
 					summary.Installation, summary.Endpoint, summary.APIEndpoint = profile.Installation, profile.Endpoint, profile.RPCBaseURL()
 					summary.OrganizationID = profile.OrganizationID
-					summary.SubjectID = profile.SubjectID
+					if profile.AuthType == config.AuthOAuth {
+						summary.SubjectID = profile.SubjectID
+					}
 					summary.AuthType = profile.AuthType
 					summary.OAuthEndpoint = profile.OAuthEndpoint
 					summary.HasTokenCommand = len(profile.TokenCommand) > 0
@@ -194,8 +200,8 @@ func (a *app) listProfilesCommand() *cobra.Command {
 					fmt.Fprintf(&text, "%s %s\tinvalid: %s\n", marker, displayProfileName(name), problem)
 				} else {
 					fmt.Fprintf(&text, "%s %s\t%s\t%s\t%s", marker, name, profile.Installation, profile.Endpoint, profile.AuthType)
-					if profile.SubjectID != "" {
-						fmt.Fprintf(&text, "\tsubjectId=%s", profile.SubjectID)
+					if summary.SubjectID != "" {
+						fmt.Fprintf(&text, "\tsubjectId=%s", summary.SubjectID)
 					}
 					text.WriteByte('\n')
 				}
@@ -205,7 +211,7 @@ func (a *app) listProfilesCommand() *cobra.Command {
 				DefaultProfile   string           `json:"defaultProfile"`
 				SelectedProfile  string           `json:"selectedProfile"`
 				SelectionWarning string           `json:"selectionWarning,omitempty"`
-			}{profiles, document.CurrentProfile, selected, warning}, text.String())
+			}{profiles, document.ActiveName(), selected, warning}, text.String())
 		},
 	}
 }

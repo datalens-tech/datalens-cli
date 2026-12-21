@@ -97,7 +97,7 @@ func TestListAndDeleteInvalidProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir})
-	data := `{"version":2,"currentProfile":"bad","profiles":{"bad":{"new":"secret"},"odd\nname":null,"work":{"installationType":"cloud","authType":"token-command","tokenCommand":["tool","--key=secret"]}}}`
+	data := `{"version":3,"profiles":{"bad":{"new":"secret"},"odd\nname":null,"work":{"installationType":"cloud","authType":"token-command","tokenCommand":["tool","--key=secret"]}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,4 +121,28 @@ func TestListAndDeleteInvalidProfiles(t *testing.T) {
 			t.Fatalf("delete: %#v", deleted)
 		}
 	}
+}
+
+func TestMissingActiveProfileAfterSync(t *testing.T) {
+	opts, store := setupOptions(t, "")
+	run := func(args ...string) execution { return execute(t.Context(), opts, args...) }
+	if r := run("profiles", "create", "work", "--auth-type=oauth"); r.code != 0 {
+		t.Fatal(r)
+	}
+	data := `{"version":3,"profiles":{"other":{"installationType":"cloud","authType":"oauth"}}}`
+	if err := os.WriteFile(filepath.Join(store.Dir, "config.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := run("profiles", "list", "--format=json")
+	listed := document(t, result.stdout)
+	if result.code != 0 || listed["defaultProfile"] != "" || listed["selectedProfile"] != "" ||
+		!strings.Contains(result.stdout, "profiles activate") || len(listed["profiles"].([]any)) != 1 {
+		t.Fatal(result)
+	}
+	assertFailure(t, run("auth", "create-token", "--format=json"), 2, "PROFILE_NOT_FOUND")
+	assertFailure(t, run("auth", "create-token", "--profile=other", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+	if r := run("profiles", "activate", "other"); r.code != 0 {
+		t.Fatal(r)
+	}
+	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
 }

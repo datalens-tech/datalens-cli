@@ -276,7 +276,7 @@ func TestRPCWithLegacyProfileVersion(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	profile := `{"version":2,"profiles":{"team":{"installationType":"yateam","authType":"static-token","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
+	profile := `{"version":3,"profiles":{"team":{"installationType":"yateam","authType":"static-token","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(profile), 0600); err != nil {
 		t.Fatal(err)
 	}

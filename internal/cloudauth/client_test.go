@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/zalando/go-keyring"
 
@@ -392,10 +393,7 @@ func TestManualSignInTimeout(t *testing.T) {
 
 func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 	client := testClient(t)
-	otherProfile, err := config.NormalizeProfile(config.Profile{Installation: "cloud"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	otherProfile := client.profile
 	if err := client.store.Create(t.Context(), "Work", otherProfile); err != nil {
 		t.Fatal(err)
 	}
@@ -418,16 +416,17 @@ func TestSessionBoundToEndpointAndProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.store.SaveSession(ctx, "Work", otherProfile, client.profile.SubjectID, data); err != nil {
+	binding := config.ProfileState{ProfileID: uuid.New(), SubjectID: client.profile.SubjectID}
+	if err := client.store.SaveSession(ctx, "Work", otherProfile, binding, data); err != nil {
 		t.Fatal(err)
 	}
-	otherProfile.SubjectID = client.profile.SubjectID
+	otherProfile.ProfileState = binding
 	other := New(client.store, "Work", otherProfile, client.transport)
 	if token, err := other.Token(ctx); err == nil || token.Value != "" {
 		t.Fatal("accepted a copied session")
 	}
 
-	if err := client.store.SaveSession(ctx, client.name, client.profile, client.profile.SubjectID, []byte("damaged")); err != nil {
+	if err := client.store.SaveSession(ctx, client.name, client.profile, client.profile.ProfileState, []byte("damaged")); err != nil {
 		t.Fatal(err)
 	}
 	if token, err := client.Token(ctx); err == nil || token.Value != "" ||

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/zalando/go-keyring"
 )
@@ -21,6 +22,10 @@ func oauthStore(t *testing.T) Store {
 		t.Fatal(err)
 	}
 	return store
+}
+
+func testBinding(subject string) ProfileState {
+	return ProfileState{ProfileID: uuid.New(), SubjectID: subject}
 }
 
 func testKey() ([]byte, error) { return []byte("private-key-secret"), nil }
@@ -122,13 +127,14 @@ func TestEncryptedFallback(t *testing.T) {
 
 	session := []byte("access-and-refresh-secret")
 	profile := doc.Profiles["work"].Profile
-	if err := store.SaveSession(ctx, "work", profile, "user", session); err != nil {
+	binding := testBinding("user")
+	if err := store.SaveSession(ctx, "work", profile, binding, session); err != nil {
 		t.Fatal(err)
 	}
 
 	read := func(account string) []byte {
 		t.Helper()
-		path := filepath.Join(store.Dir, account+".enc")
+		path := store.credentials(doc.State).path(account)
 		if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 			t.Fatal("missing or unsafe credential file")
 		}
@@ -140,17 +146,17 @@ func TestEncryptedFallback(t *testing.T) {
 	}
 
 	keyFile := read(dpopAccount)
-	account := sessionAccount("work")
+	account := sessionAccount(binding.ProfileID)
 	first := read(account)
-	profile.SubjectID = "user"
-	if err := store.SaveSession(ctx, "work", profile, "user", session); err != nil || bytes.Equal(first, read(account)) {
+	profile.ProfileState = binding
+	if err := store.SaveSession(ctx, "work", profile, binding, session); err != nil || bytes.Equal(first, read(account)) {
 		t.Fatal("expected a fresh nonce per write")
 	}
 	if data, err := store.ReadSession("work"); err != nil || !bytes.Equal(data, session) {
 		t.Fatal("failed to restore the encrypted session")
 	}
 
-	path := filepath.Join(store.Dir, account+".enc")
+	path := store.credentials(doc.State).path(account)
 	first[0] ^= 1
 	for _, invalid := range [][]byte{first, keyFile} {
 		if err := os.WriteFile(path, invalid, 0600); err != nil {
@@ -181,11 +187,11 @@ func TestDeleteInvalidOAuthProfileRemovesSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveSession(ctx, "work", doc.Profiles["work"].Profile, "user", []byte("session")); err != nil {
+	if err := store.SaveSession(ctx, "work", doc.Profiles["work"].Profile, testBinding("user"), []byte("session")); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.mutate(ctx, func(doc *Document) error {
+	if err := store.mutateProfiles(ctx, func(doc *Document) error {
 		entry := doc.Profiles["work"]
 		entry.APIEndpoint = "http://example.com"
 		doc.Profiles["work"] = entry
@@ -204,7 +210,7 @@ func TestDeleteInvalidOAuthProfileRemovesSession(t *testing.T) {
 	if _, err := store.Delete(ctx, "work", &profile); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := store.ReadSession("work"); err != nil || data != nil {
+	if data, err := store.credentials(doc.State).read(sessionAccount(profile.ProfileID)); err != nil || data != nil {
 		t.Fatalf("expected no session after profile deletion, got %d bytes, err=%v", len(data), err)
 	}
 }
@@ -220,12 +226,12 @@ func TestSaveSessionChecksOriginalProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := doc.Profiles["work"].Profile
-	if err := store.SaveSession(ctx, "work", original, "first", []byte("first-session")); err != nil {
+	if err := store.SaveSession(ctx, "work", original, testBinding("first"), []byte("first-session")); err != nil {
 		t.Fatal(err)
 	}
 
 	// A second browser started before the first sign-in finished.
-	requireCode(t, store.SaveSession(ctx, "work", original, "second", []byte("second-session")), "PROFILE_CHANGED")
+	requireCode(t, store.SaveSession(ctx, "work", original, testBinding("second"), []byte("second-session")), "PROFILE_CHANGED")
 	if got, err := store.ReadSession("work"); err != nil || string(got) != "first-session" {
 		t.Fatal("late sign-in replaced the first session")
 	}

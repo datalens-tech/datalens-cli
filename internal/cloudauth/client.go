@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/datalens-tech/datalens-cli/internal/buildinfo"
 	"github.com/datalens-tech/datalens-cli/internal/config"
@@ -40,7 +41,7 @@ func New(store config.Store, name string, profile config.Profile, transport http
 }
 
 type session struct {
-	Profile   string    `json:"profile"`
+	ProfileID uuid.UUID `json:"profileId"`
 	API       string    `json:"api"`
 	Issuer    string    `json:"issuer"`
 	ClientID  string    `json:"clientId"`
@@ -89,11 +90,11 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 	}
 
 	newSession := session{
-		Profile:  c.name,
-		API:      c.profile.RPCBaseURL(),
-		Issuer:   c.profile.OAuthEndpoint,
-		ClientID: clientID,
-		KeyID:    thumbprint(&key.PublicKey),
+		ProfileID: c.profile.ProfileID,
+		API:       c.profile.RPCBaseURL(),
+		Issuer:    c.profile.OAuthEndpoint,
+		ClientID:  clientID,
+		KeyID:     thumbprint(&key.PublicKey),
 	}
 	if err := c.exchange(ctx, key, form, &newSession); err != nil {
 		return err
@@ -110,11 +111,18 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 		return failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
 	}
 
+	if newSession.ProfileID == uuid.Nil() {
+		newSession.ProfileID = uuid.New()
+	}
 	if err := c.saveSession(ctx, newSession); err != nil {
 		return err
 	}
-	c.profile.SubjectID = newSession.SubjectID
+	c.profile.ProfileState = newSession.binding()
 	return nil
+}
+
+func (s session) binding() config.ProfileState {
+	return config.ProfileState{ProfileID: s.ProfileID, SubjectID: s.SubjectID}
 }
 
 func (c Client) saveSession(ctx context.Context, current session) error {
@@ -122,7 +130,7 @@ func (c Client) saveSession(ctx context.Context, current session) error {
 	if err != nil {
 		return err
 	}
-	return c.store.SaveSession(ctx, c.name, c.profile, current.SubjectID, encoded)
+	return c.store.SaveSession(ctx, c.name, c.profile, current.binding(), encoded)
 }
 
 func (c Client) currentSession(ctx context.Context) (session, error) {
@@ -138,7 +146,7 @@ func (c Client) currentSession(ctx context.Context) (session, error) {
 		return session{}, err
 	}
 
-	if profile.AuthType != config.AuthOAuth || profile.SubjectID != c.profile.SubjectID ||
+	if profile.AuthType != config.AuthOAuth || profile.ProfileState != c.profile.ProfileState ||
 		profile.OAuthEndpoint != c.profile.OAuthEndpoint || profile.RPCBaseURL() != c.profile.RPCBaseURL() {
 		return session{}, failure("The profile changed. Review its settings and retry.")
 	}
@@ -156,7 +164,7 @@ func (c Client) currentSession(ctx context.Context) (session, error) {
 
 	var saved session
 	if json.Unmarshal(data, &saved) != nil ||
-		saved.Profile != c.name || saved.SubjectID != profile.SubjectID || saved.API != profile.RPCBaseURL() ||
+		saved.binding() != profile.ProfileState || saved.API != profile.RPCBaseURL() ||
 		saved.Issuer != profile.OAuthEndpoint || saved.ClientID != clientID || saved.KeyID == "" ||
 		!validToken(saved.Refresh) || !validToken(saved.Access) {
 		return session{}, c.loginRequired()

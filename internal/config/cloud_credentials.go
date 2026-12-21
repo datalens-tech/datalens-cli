@@ -6,12 +6,12 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"uuid"
 
 	"github.com/denisbrodbeck/machineid"
 	"github.com/zalando/go-keyring"
@@ -28,19 +28,12 @@ type credentials struct {
 	storage      string
 }
 
-func (s Store) credentials(storage string) (credentials, error) {
-	dir, err := filepath.Abs(s.Dir)
-	if err == nil {
-		dir, err = filepath.EvalSymlinks(dir)
-	}
-	if err != nil {
-		return credentials{}, failure("CONFIG_IO", "Cannot resolve the configuration directory.")
-	}
+func (s Store) credentials(state State) credentials {
 	return credentials{
-		dir:     dir,
-		service: fmt.Sprintf("datalens-cli-%x", sha256.Sum256([]byte(dir))),
-		storage: storage,
-	}, nil
+		dir:     filepath.Clean(s.Dir),
+		service: "datalens-cli-" + state.CredentialStoreID.String(),
+		storage: state.CredentialStorage,
+	}
 }
 
 // A locked keyring or a cancelled prompt must never trigger file fallback.
@@ -123,11 +116,11 @@ func (c credentials) set(ctx context.Context, account string, data []byte) error
 		return err
 	}
 	sealed := aead.Seal(nil, nil, data, []byte(c.service+"/"+account))
-	return writePrivateFile(ctx, c.path(account), sealed)
+	return writePrivateFiles(ctx, privateFile{path: c.path(account), data: sealed})
 }
 
 func (c credentials) path(account string) string {
-	return filepath.Join(c.dir, account+".enc")
+	return filepath.Join(c.dir, c.service+"-"+account+".enc")
 }
 
 func (c credentials) remove(account string) error {
@@ -168,16 +161,8 @@ func fileCipher() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-func (s Store) readCredential(account string) ([]byte, error) {
-	doc, err := s.Load()
-	if err != nil {
-		return nil, err
-	}
-	creds, err := s.credentials(doc.CredentialStorage)
-	if err != nil {
-		return nil, err
-	}
-	data, err := creds.get(account)
+func (c credentials) read(account string) ([]byte, error) {
+	data, err := c.get(account)
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -185,7 +170,11 @@ func (s Store) readCredential(account string) ([]byte, error) {
 }
 
 func (s Store) ReadDPoPKey() ([]byte, error) {
-	return s.readCredential(dpopAccount)
+	doc, err := s.Load()
+	if err != nil {
+		return nil, err
+	}
+	return s.credentials(doc.State).read(dpopAccount)
 }
 
 var ErrFileStorageConsent = errors.New("system keyring unavailable, file storage requires confirmation")
@@ -201,12 +190,13 @@ func (s Store) EnsureDPoPKey(ctx context.Context, allowFileStorage bool, generat
 		return key, err
 	}
 
+	var initialized *credentials
 	// Recheck the storage and key under the config lock before generating a shared key.
-	err = s.mutate(ctx, func(doc *Document) error {
-		creds, err := s.credentials(doc.CredentialStorage)
-		if err != nil {
-			return err
+	err = s.mutateState(ctx, func(doc *Document) error {
+		if doc.CredentialStoreID == uuid.Nil() {
+			doc.CredentialStoreID = uuid.New()
 		}
+		creds := s.credentials(doc.State)
 		if creds.storage == "" {
 			creds.storage = storageKeyring
 		}
@@ -222,10 +212,16 @@ func (s Store) EnsureDPoPKey(ctx context.Context, allowFileStorage bool, generat
 		if err != nil {
 			return storageError(err)
 		}
-		doc.CredentialStorage = creds.storage
+		if doc.CredentialStorage == "" {
+			initialized = &creds
+			doc.CredentialStorage = creds.storage
+		}
 		return nil
 	})
 	if err != nil {
+		if initialized != nil {
+			return nil, errors.Join(err, initialized.remove(dpopAccount))
+		}
 		return nil, err
 	}
 	return key, nil

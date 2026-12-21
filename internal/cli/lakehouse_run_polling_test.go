@@ -98,7 +98,7 @@ func TestLakehouseResumeUsesResolvedProfileOnLogError(t *testing.T) {
 				}
 			}))
 			base := options.LookupEnv("DATALENS_CONFIG_DIR")
-			writeJobTestFile(t, base, "config.json", `{"version":2,"currentProfile":"default","profiles":{"default":{"installationType":"cloud","organizationId":"other","authType":"static-token"},"jobs":{"installationType":"cloud","organizationId":"org","authType":"static-token"}}}`)
+			writeJobTestFile(t, base, "config.json", `{"version":3,"profiles":{"default":{"installationType":"cloud","organizationId":"other","authType":"static-token"},"jobs":{"installationType":"cloud","organizationId":"org","authType":"static-token"}}}`)
 			lookup := options.LookupEnv
 			options.LookupEnv = func(name string) string {
 				if name == "DATALENS_PROFILE" {

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"uuid"
 )
 
 type Store struct{ Dir string }
@@ -76,7 +78,7 @@ func (p *SavedProfile) UnmarshalJSON(data []byte) error {
 }
 
 func emptyDocument() Document {
-	return Document{Version: SchemaVersion, Profiles: map[string]SavedProfile{}}
+	return Document{Version: SchemaVersion, State: State{Version: stateVersion}, Profiles: map[string]SavedProfile{}}
 }
 
 func inspect(path string, directory bool) (os.FileInfo, error) {
@@ -149,6 +151,25 @@ func (s Store) Load() (Document, error) {
 		return Document{}, safeIO(err, "Cannot access the configuration directory.")
 	}
 
+	doc, err := loadConfig(dir)
+	if err != nil {
+		return Document{}, err
+	}
+	doc.State, err = loadState(dir)
+	if err != nil {
+		return Document{}, err
+	}
+	// Keep bindings for profiles temporarily absent from a synced config.
+	for name, binding := range doc.Bindings {
+		if entry, ok := doc.Profiles[name]; ok {
+			entry.ProfileState = binding
+			doc.Profiles[name] = entry
+		}
+	}
+	return doc, nil
+}
+
+func loadConfig(dir string) (Document, error) {
 	data, err := readPrivateFile(filepath.Join(dir, "config.json"), "configuration file")
 	if err != nil {
 		return Document{}, err
@@ -174,14 +195,6 @@ func (s Store) Load() (Document, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&doc); err != nil || doc.Profiles == nil {
 		return Document{}, failure("CONFIG_INVALID", "Configuration file has an invalid structure.")
-	}
-	if doc.CredentialStorage != "" && doc.CredentialStorage != storageKeyring && doc.CredentialStorage != storageFile {
-		return Document{}, failure("CONFIG_INVALID", "Set credentialStorage to keyring or file in config.json.")
-	}
-	if doc.CurrentProfile == "" {
-		doc.CurrentProfile = doc.ActiveName()
-	} else if _, ok := doc.Profiles[doc.CurrentProfile]; !ok {
-		return Document{}, failure("CONFIG_INVALID", "Set currentProfile in config.json to the name of an existing profile, or remove it.")
 	}
 	return doc, nil
 }
@@ -233,9 +246,12 @@ func (s Store) create(ctx context.Context, name string, profile Profile, activat
 		p.TokenCommand = slices.Clone(p.TokenCommand)
 		p.TokenCommand[0] = path
 	}
-	return s.mutate(ctx, func(doc *Document) error {
+	return s.mutateProfiles(ctx, func(doc *Document) error {
 		if _, exists := doc.Profiles[name]; exists {
 			return failure("PROFILE_EXISTS", "A profile with this name already exists.")
+		}
+		if doc.CurrentProfile == "" {
+			doc.CurrentProfile = doc.ActiveName()
 		}
 		doc.Profiles[name] = SavedProfile{Profile: p}
 		if activate || len(doc.Profiles) == 1 {
@@ -249,7 +265,7 @@ func (s Store) Use(ctx context.Context, name string) error {
 	if !ValidProfileName(name) {
 		return failure("PROFILE_INVALID", "A valid profile name is required.")
 	}
-	return s.mutate(ctx, func(doc *Document) error {
+	return s.mutateState(ctx, func(doc *Document) error {
 		if _, _, err := Resolve(*doc, name, ""); err != nil {
 			return err
 		}
@@ -284,15 +300,15 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		expected = &profile
 	}
 	// Take the session lock first so waiting for it never blocks other profiles.
-	if expected.AuthType == AuthOAuth {
-		unlock, err := s.lockSession(ctx, name)
+	if expected.ProfileID != uuid.Nil() {
+		unlock, err := s.lockSession(ctx, expected.ProfileID)
 		if err != nil {
 			return false, err
 		}
 		defer unlock()
 	}
 
-	err = s.mutate(ctx, func(doc *Document) error {
+	err = s.mutateProfiles(ctx, func(doc *Document) error {
 		if err := doc.CheckDeletable(name); err != nil {
 			return err
 		}
@@ -300,14 +316,16 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
 
-		if doc.Profiles[name].AuthType == AuthOAuth {
-			if err := s.removeSession(name, doc.CredentialStorage); err != nil {
+		if expected.ProfileID != uuid.Nil() {
+			if err := s.credentials(doc.State).remove(sessionAccount(expected.ProfileID)); err != nil {
 				return err
 			}
 		}
 
+		delete(doc.Bindings, name)
 		delete(doc.Profiles, name)
 		if doc.CurrentProfile == name {
+			doc.CurrentProfile = ""
 			doc.CurrentProfile = doc.ActiveName()
 		}
 		empty = len(doc.Profiles) == 0
@@ -329,7 +347,15 @@ func tryLockFile(path string) (func(), error) {
 	return unlock, nil
 }
 
-func (s Store) mutate(ctx context.Context, change func(*Document) error) error {
+func (s Store) mutateState(ctx context.Context, change func(*Document) error) error {
+	return s.update(ctx, false, change)
+}
+
+func (s Store) mutateProfiles(ctx context.Context, change func(*Document) error) error {
+	return s.update(ctx, true, change)
+}
+
+func (s Store) update(ctx context.Context, editProfiles bool, change func(*Document) error) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -362,32 +388,90 @@ func (s Store) mutate(ctx context.Context, change func(*Document) error) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+	configPath := filepath.Join(dir, "config.json")
+	if editProfiles {
+		if info, err := os.Stat(configPath); err == nil && info.Mode().Perm()&0200 == 0 {
+			return failure("CONFIG_IO", "Cannot modify profiles because config.json is read-only.")
+		}
+	}
+	before := doc.State
+	before.Bindings = maps.Clone(doc.Bindings)
 	if err := change(&doc); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
+
+	var files []privateFile
+	if editProfiles {
+		file, err := jsonFile(configPath, doc)
+		if err != nil {
+			return err
+		}
+		files = append(files, file)
+	}
+	if !editProfiles || !reflect.DeepEqual(before, doc.State) {
+		file, err := jsonFile(filepath.Join(dir, "state.json"), doc.State)
+		if err != nil {
+			return err
+		}
+		files = append(files, file)
+	}
+	return writePrivateFiles(ctx, files...)
+}
+
+type privateFile struct {
+	path string
+	data []byte
+	temp string
+}
+
+func jsonFile(path string, value any) (privateFile, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return failure("CONFIG_IO", "Cannot encode the configuration.")
+		return privateFile{}, failure("CONFIG_IO", "Cannot encode "+filepath.Base(path)+".")
 	}
 	data = append(data, '\n')
 	if len(data) > maxConfigSize {
-		return failure("CONFIG_INVALID", "Configuration file exceeds the size limit.")
+		return privateFile{}, failure("CONFIG_INVALID", filepath.Base(path)+" exceeds the size limit.")
 	}
-	return writePrivateFile(ctx, filepath.Join(dir, "config.json"), data)
+	return privateFile{path: path, data: data}, nil
 }
 
-func writePrivateFile(ctx context.Context, path string, data []byte) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+func writePrivateFiles(ctx context.Context, files ...privateFile) error {
+	defer func() {
+		for _, file := range files {
+			if file.temp != "" {
+				os.Remove(file.temp)
+			}
+		}
+	}()
+	for i := range files {
+		if err := files[i].stage(); err != nil {
+			return err
+		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := os.Rename(file.temp, file.path); err != nil {
+			return failure("CONFIG_IO", "Cannot replace "+filepath.Base(file.path)+".")
+		}
+	}
+	return nil
+}
+
+func (file *privateFile) stage() error {
+	temp, err := os.CreateTemp(filepath.Dir(file.path), ".config-*")
 	if err != nil {
 		return failure("CONFIG_IO", "Cannot stage the configuration file.")
 	}
-	defer os.Remove(temp.Name())
+	file.temp = temp.Name()
 	defer temp.Close()
 
 	if err := restrictFile(temp.Name()); err != nil {
 		return failure("CONFIG_IO", "Cannot restrict the configuration file to the current user.")
 	}
-	if _, err := temp.Write(data); err != nil {
+	if _, err := temp.Write(file.data); err != nil {
 		return failure("CONFIG_IO", "Cannot write the configuration file.")
 	}
 	if err := temp.Sync(); err != nil {
@@ -397,14 +481,8 @@ func writePrivateFile(ctx context.Context, path string, data []byte) error {
 		return failure("CONFIG_IO", "Cannot close the configuration file.")
 	}
 
-	if _, err := inspect(path, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := inspect(file.path, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return safeIO(err, "Cannot replace the configuration file.")
-	}
-	if err := context.Cause(ctx); err != nil {
-		return err
-	}
-	if err := os.Rename(temp.Name(), path); err != nil {
-		return failure("CONFIG_IO", "Cannot replace the configuration file.")
 	}
 	return nil
 }

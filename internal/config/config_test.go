@@ -79,7 +79,7 @@ func TestPersistenceAndProfileIsolation(t *testing.T) {
 }
 
 func TestResolvePrecedenceAndNoFallback(t *testing.T) {
-	doc := Document{Version: SchemaVersion, CurrentProfile: "saved", Profiles: map[string]SavedProfile{
+	doc := Document{Version: SchemaVersion, State: State{CurrentProfile: "saved"}, Profiles: map[string]SavedProfile{
 		"flag": {Profile: Profile{Installation: "yateam"}}, "env": {Profile: Profile{Installation: "cloud", OrganizationID: "org"}}, "saved": {Profile: Profile{Installation: "on-premises", Endpoint: "https://example.com"}},
 	}}
 	for _, tc := range []struct{ flag, env, want string }{{"flag", "env", "flag"}, {"", "env", "env"}, {"", "", "saved"}} {
@@ -198,7 +198,7 @@ func TestLoadWithoutCurrentProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.Dir, "config.json")
-	const raw = `{"version":2,"profiles":{"work":{"installationType":"yateam","authType":"static-token"},"corp":{"installationType":"on-premises","authType":"static-token","endpoint":"https://bi.example.com"}}}`
+	const raw = `{"version":3,"profiles":{"work":{"installationType":"yateam","authType":"static-token"},"corp":{"installationType":"on-premises","authType":"static-token","endpoint":"https://bi.example.com"}}}`
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -251,12 +251,12 @@ func TestLoadRenamedOnPremisesProfile(t *testing.T) {
 	if err := os.Mkdir(s.Dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	data := `{"version":2,"currentProfile":"corp","profiles":{"corp":{"installationType":"onpremise-standalone","authType":"static-token","endpoint":"https://bi.example.com"}}}`
+	data := `{"version":3,"profiles":{"corp":{"installationType":"onpremise-standalone","authType":"static-token","endpoint":"https://bi.example.com"}}}`
 	if err := os.WriteFile(filepath.Join(s.Dir, "config.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := s.Load()
-	if err != nil || doc.CurrentProfile != "corp" || doc.Profiles["corp"].Installation != "on-premises" {
+	if err != nil || doc.ActiveName() != "corp" || doc.Profiles["corp"].Installation != "on-premises" {
 		t.Fatalf("load legacy profile: %+v, %v", doc, err)
 	}
 }
@@ -312,11 +312,11 @@ func TestLegacyAPIVersionIsDroppedOnWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.Dir, "config.json")
-	const config = `{"version":2,"profiles":{"team":{"installationType":"yateam","authType":"static-token","apiVersion":"1"}}}`
+	const config = `{"version":3,"profiles":{"team":{"installationType":"yateam","authType":"static-token","apiVersion":"1"}}}`
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Use(t.Context(), "team"); err != nil {
+	if err := s.Create(t.Context(), "other", Profile{}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -334,16 +334,17 @@ func TestLegacyAPIVersionIsDroppedOnWrite(t *testing.T) {
 
 func TestInvalidDocumentsArePreserved(t *testing.T) {
 	for _, tc := range []struct{ content, code, hint string }{
-		{`{"version":3,"profiles":{},"future":"secret"}`, "CONFIG_VERSION_UNSUPPORTED", "supports schema 3"},
+		{`{"version":4,"profiles":{},"future":"secret"}`, "CONFIG_VERSION_UNSUPPORTED", "supports schema 4"},
 		{`{"version":0,"profiles":{}}`, "CONFIG_VERSION_UNSUPPORTED", "datalens setup"},
 		{`{"profiles":{}}`, "CONFIG_VERSION_UNSUPPORTED", "datalens setup"},
 		{`{"version":1,"profiles":{"corp":{"installation":"standalone","endpoint":"https://corp.example.com","apiEndpoint":"https://api.example.com"}}}`, "CONFIG_VERSION_UNSUPPORTED", "--api-endpoint"},
-		{`{"version":2,"profiles":{`, "CONFIG_INVALID", ""},
-		{`{"version":2,"profiles":{}} {"extra":true}`, "CONFIG_INVALID", ""},
-		{`{"version":2,"profiles":null}`, "CONFIG_INVALID", ""},
-		{`{"version":2,"profiles":{},"unknown":true}`, "CONFIG_INVALID", ""},
-		{`{"version":2,"profiles":{},"currentProfile":"missing"}`, "CONFIG_INVALID", "Set currentProfile"},
-		{`{"version":2,"profiles":{"work":{"installationType":"yateam","authType":"static-token"}},"currentProfile":"default"}`, "CONFIG_INVALID", "Set currentProfile"},
+		{`{"version":2,"profiles":{"work":{"installationType":"cloud","authType":"oauth"}}}`, "CONFIG_VERSION_UNSUPPORTED", "Cannot migrate"},
+		{`{"version":3,"profiles":{`, "CONFIG_INVALID", ""},
+		{`{"version":3,"profiles":{}} {"extra":true}`, "CONFIG_INVALID", ""},
+		{`{"version":3,"profiles":null}`, "CONFIG_INVALID", ""},
+		{`{"version":3,"profiles":{},"unknown":true}`, "CONFIG_INVALID", ""},
+		{`{"version":3,"profiles":{},"currentProfile":"missing"}`, "CONFIG_INVALID", "invalid structure"},
+		{`{"version":3,"profiles":{"work":{"installationType":"yateam","authType":"static-token"}},"currentProfile":"default"}`, "CONFIG_INVALID", "invalid structure"},
 	} {
 		t.Run(tc.content, func(t *testing.T) {
 			s := testStore(t)
@@ -394,7 +395,6 @@ func TestOversizedMutationPreservesConfiguration(t *testing.T) {
 	large.OrganizationID = strings.Repeat("a", maxConfigSize-len(encoded)+1)
 	err = s.Create(t.Context(), "large", large)
 	requireCode(t, err, "CONFIG_INVALID")
-	large.OrganizationID = strings.Repeat("a", maxConfigSize-len(encoded))
 	requireCode(t, s.CreateAndUse(t.Context(), "large", large), "CONFIG_INVALID")
 	after, err := os.ReadFile(path)
 	if err != nil || !reflect.DeepEqual(before, after) {
@@ -435,7 +435,7 @@ func TestCancellationBeforeCommitPreservesConfiguration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := s.mutate(ctx, func(doc *Document) error {
+	err := s.mutateProfiles(ctx, func(doc *Document) error {
 		delete(doc.Profiles, "team")
 		doc.CurrentProfile = ""
 		cancel()
@@ -449,7 +449,7 @@ func TestCancellationBeforeCommitPreservesConfiguration(t *testing.T) {
 		t.Fatalf("stored default = %q, err = %v", doc.CurrentProfile, err)
 	}
 	entries, err := os.ReadDir(s.Dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "config.json" {
+	if err != nil || len(entries) != 2 || entries[0].Name() != "config.json" || entries[1].Name() != "state.json" {
 		t.Fatalf("files after cancellation = %v, err = %v", entries, err)
 	}
 }
@@ -480,7 +480,7 @@ func TestStoreNormalizesDirectory(t *testing.T) {
 		t.Fatalf("loaded profiles = %v, err = %v", doc.Profiles, err)
 	}
 	entries, err := os.ReadDir(s.Dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "config.json" {
+	if err != nil || len(entries) != 2 || entries[0].Name() != "config.json" || entries[1].Name() != "state.json" {
 		t.Fatalf("stored files = %v, err = %v", entries, err)
 	}
 }
@@ -627,7 +627,7 @@ func TestInvalidProfilesAreIsolatedAndPreserved(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(s.Dir, "config.json")
-			data := `{"version":2,"currentProfile":"bad","profiles":{"bad":` + tc.raw + `,"team":{"installationType":"yateam","authType":"static-token"}}}`
+			data := `{"version":3,"profiles":{"bad":` + tc.raw + `,"team":{"installationType":"yateam","authType":"static-token"}}}`
 			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -701,17 +701,6 @@ func TestAuthenticationDefaults(t *testing.T) {
 		profile.AuthType = AuthStaticToken
 		profile.ServiceAccount = &ServiceAccount{ID: "svc", KeyID: "kid", PrivateKeyFile: "file.pem"}
 		_, err = NormalizeProfile(profile)
-		requireCode(t, err, "PROFILE_INVALID")
-	}
-}
-
-func TestSubjectIDRequiresCloudOAuthProfile(t *testing.T) {
-	for _, profile := range []Profile{
-		{Installation: "cloud", AuthType: AuthStaticToken, SubjectID: "account-1"},
-		{Installation: "yateam", SubjectID: "account-1"},
-		{Installation: "cloud", AuthType: AuthOAuth, SubjectID: "account\n1"},
-	} {
-		_, err := NormalizeProfile(profile)
 		requireCode(t, err, "PROFILE_INVALID")
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -394,15 +393,29 @@ func TestSignInKeepsAccountShownBeforeConfirmation(t *testing.T) {
 	ctx := t.Context()
 	opts, store := setupOptions(t, "")
 	opts.OutputsAreTerminals = true
-	if err := store.Create(ctx, "work", config.Profile{Installation: "cloud", SubjectID: "work-account"}); err != nil {
+	if err := store.Create(ctx, "work", config.Profile{Installation: "cloud"}); err != nil {
 		t.Fatal(err)
+	}
+
+	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return schemaResponse(`{"sub":"work-account"}`), nil
+		}
+		return schemaResponse(`{"access_token":"initial","refresh_token":"refresh","expires_in":3600}`), nil
+	})
+
+	opts.OpenBrowser = browserCallback("code=secret-code")
+	for _, command := range []string{"login", "logout"} {
+		if result := execute(ctx, opts, "auth", command); result.code != 0 {
+			t.Fatal(result)
+		}
 	}
 
 	opts.In = readConfirmation(func(p []byte) (int, error) {
 		if _, err := store.Delete(ctx, "work", nil); err != nil {
 			t.Error(err)
 		}
-		if err := store.Create(ctx, "work", config.Profile{Installation: "cloud", SubjectID: "other-account"}); err != nil {
+		if err := store.Create(ctx, "work", config.Profile{Installation: "cloud"}); err != nil {
 			t.Error(err)
 		}
 		return copy(p, "\n"), io.EOF
@@ -414,13 +427,6 @@ func TestSignInKeepsAccountShownBeforeConfirmation(t *testing.T) {
 		}
 		return browserCallback("code=secret-code")(ctx, address)
 	}
-	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/oauth/userinfo" {
-			return schemaResponse(`{"sub":"work-account"}`), nil
-		}
-		return schemaResponse(`{"access_token":"initial","refresh_token":"refresh","expires_in":3600}`), nil
-	})
-
 	result := execute(ctx, opts, "auth", "create-token")
 	if result.code == 0 || result.stdout != "" || !strings.Contains(result.stderr, savedSubject) ||
 		!strings.Contains(result.stderr, "profile changed") {
@@ -454,6 +460,18 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	run := func(args ...string) execution { return execute(ctx, opts, args...) }
 
 	if r := run("profiles", "create", "work", "--auth-type=oauth"); r.code != 0 {
+		t.Fatal(r)
+	}
+	configPath := filepath.Join(env["DATALENS_CONFIG_DIR"], "config.json")
+	if err := os.Chmod(configPath, 0400); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(configPath, 0600)
+	before, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := run("profiles", "activate", "work"); r.code != 0 {
 		t.Fatal(r)
 	}
 	if r := run("rpc", "getWorkbook"); r.code != 2 || !strings.Contains(r.stderr, "workbookId") {
@@ -565,7 +583,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 			t.Fatal(err)
 		}
 		profile := doc.Profiles["work"].Profile
-		if err := store.SaveSession(ctx, "work", profile, profile.SubjectID, data); err != nil {
+		if err := store.SaveSession(ctx, "work", profile, profile.ProfileState, data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -600,6 +618,9 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	if r := run("auth", "logout"); r.code != 0 {
 		t.Fatal(r)
 	}
+	if after, err := os.Stat(configPath); err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("activation, sign-in, refresh or logout rewrote the read-only config")
+	}
 	assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
 }
 
@@ -624,7 +645,7 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 		}
 		return string(data)
 	}
-	original := document(t, readConfig())
+	original := readConfig()
 
 	opts.OpenBrowser = browserCallbackAt(issuer, "code=secret-code")
 	opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -647,11 +668,15 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 	if r := run("auth", "login"); r.code != 0 || !strings.Contains(r.stderr, issuer) || strings.Contains(r.stderr, api) {
 		t.Fatal(r)
 	}
-	before := readConfig()
-	saved := document(t, before)
-	original["profiles"].(map[string]any)["work"].(map[string]any)["subjectId"] = "work-account"
-	if saved["credentialStorage"] != "keyring" || !reflect.DeepEqual(original["profiles"], saved["profiles"]) {
-		t.Fatal("expected login to set only the account ID in the profile")
+	stateFile := filepath.Join(store.Dir, "state.json")
+	state, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := document(t, string(state))
+	binding := saved["profiles"].(map[string]any)["work"].(map[string]any)
+	if readConfig() != original || saved["credentialStorage"] != "keyring" || binding["subjectId"] != "work-account" {
+		t.Fatal("expected login to update only the local state")
 	}
 	if r := run("tenant", "settings", "show"); r.code != 0 || document(t, r.stdout)["ok"] != true {
 		t.Fatal(r)
@@ -661,19 +686,21 @@ func TestCloudSessionUsesConfiguredEndpoints(t *testing.T) {
 		t.Fatal("unexpected request after a profile change")
 		return nil, nil
 	})
-	for _, change := range []struct{ from, to string }{
-		{issuer, "https://changed.example.org"},
-		{api, "https://changed.example.org"},
-		{"work-account", "another-account"},
-		{`"subjectId": "work-account",`, ""},
+	for _, change := range []struct{ path, before, from, to string }{
+		{configFile, original, issuer, "https://changed.example.org"},
+		{configFile, original, api, "https://changed.example.org"},
+		{stateFile, string(state), "work-account", "another-account"},
 	} {
-		changed := strings.Replace(before, change.from, change.to, 1)
-		if changed == before {
+		changed := strings.Replace(change.before, change.from, change.to, 1)
+		if changed == change.before {
 			t.Fatalf("missing profile value %s", change.from)
 		}
-		if err := os.WriteFile(configFile, []byte(changed), 0600); err != nil {
+		if err := os.WriteFile(change.path, []byte(changed), 0600); err != nil {
 			t.Fatal(err)
 		}
 		assertFailure(t, run("auth", "create-token", "--format=json"), 3, "AUTH_LOGIN_REQUIRED")
+		if err := os.WriteFile(change.path, []byte(change.before), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

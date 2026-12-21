@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const NoProfilesMessage = "No profiles configured. Run 'datalens setup' or 'datalens profiles create work --installation-type=cloud'."
 
@@ -35,11 +35,12 @@ type Profile struct {
 	Endpoint       string          `json:"endpoint"`
 	APIEndpoint    string          `json:"apiEndpoint,omitempty"`
 	OrganizationID string          `json:"organizationId,omitempty"`
-	SubjectID      string          `json:"subjectId,omitempty"`
 	OAuthEndpoint  string          `json:"oauthEndpoint,omitempty"`
 	AuthType       string          `json:"authType"`
 	TokenCommand   []string        `json:"tokenCommand,omitempty"`
 	ServiceAccount *ServiceAccount `json:"serviceAccount,omitempty"`
+
+	ProfileState `json:"-"`
 }
 
 type ServiceAccount struct {
@@ -57,10 +58,10 @@ func (p Profile) RequiresOrganization() bool {
 }
 
 type Document struct {
-	Version           int                     `json:"version"`
-	CurrentProfile    string                  `json:"currentProfile,omitempty"`
-	CredentialStorage string                  `json:"credentialStorage,omitempty"`
-	Profiles          map[string]SavedProfile `json:"profiles"`
+	Version  int                     `json:"version"`
+	Profiles map[string]SavedProfile `json:"profiles"`
+
+	State `json:"-"`
 }
 
 type Error struct {
@@ -204,9 +205,6 @@ func NormalizeProfile(p Profile) (Profile, error) {
 		return Profile{}, failure("PROFILE_INVALID", "Use oauth, static-token, token-command, or service-account for --auth-type.")
 	}
 
-	if p.SubjectID != "" && (p.AuthType != AuthOAuth || !ValidSubjectID(p.SubjectID)) {
-		return Profile{}, failure("PROFILE_INVALID", "Only Cloud OAuth profiles can have a subjectId. Check the ID or remove it.")
-	}
 	if (p.AuthType == AuthTokenCommand) != (p.TokenCommand != nil) {
 		return Profile{}, failure("PROFILE_INVALID", "The token-command type requires --token-cmd. Other types cannot use it.")
 	}
@@ -264,7 +262,10 @@ func normalizeEndpoint(endpoint string) (*url.URL, error) {
 }
 
 func (d Document) ActiveName() string {
-	if _, ok := d.Profiles[d.CurrentProfile]; ok {
+	if d.CurrentProfile != "" {
+		if _, ok := d.Profiles[d.CurrentProfile]; !ok {
+			return ""
+		}
 		return d.CurrentProfile
 	}
 	var first string
@@ -286,6 +287,9 @@ func (d Document) SelectedName(explicitName, envName string) (string, error) {
 	}
 	if name == "" {
 		name = d.ActiveName()
+		if name == "" {
+			return "", failure("PROFILE_NOT_FOUND", "The active profile no longer exists. Run 'datalens profiles activate NAME' or pass --profile.")
+		}
 	}
 	if _, ok := d.Profiles[name]; ok {
 		return name, nil

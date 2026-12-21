@@ -20,12 +20,13 @@ func TestSessionLockIsPerProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := doc.Profiles["work"].Profile
-	if err := store.SaveSession(ctx, "work", profile, "user", []byte("original")); err != nil {
+	binding := testBinding("user")
+	if err := store.SaveSession(ctx, "work", profile, binding, []byte("original")); err != nil {
 		t.Fatal(err)
 	}
-	profile.SubjectID = "user"
+	profile.ProfileState = binding
 
-	path := filepath.Join(store.Dir, "."+sessionAccount("work")+".lock")
+	path := filepath.Join(store.Dir, "."+sessionAccount(binding.ProfileID)+".lock")
 	t.Run("busy session", func(t *testing.T) {
 		if err := os.WriteFile(path, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -34,7 +35,7 @@ func TestSessionLockIsPerProfile(t *testing.T) {
 
 		for name, change := range map[string]func(context.Context) error{
 			"login": func(ctx context.Context) error {
-				return store.SaveSession(ctx, "work", profile, "user", []byte("new"))
+				return store.SaveSession(ctx, "work", profile, binding, []byte("new"))
 			},
 			"refresh": func(ctx context.Context) error {
 				_, err := store.SaveRefreshedSession(ctx, "work", profile, []byte("new"))

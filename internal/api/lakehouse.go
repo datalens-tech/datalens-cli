@@ -15,11 +15,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
 type LakehouseClient struct {
-	Client
+	Profile        config.Profile
+	Token          string `json:"-"`
+	LookupEnv      func(string) string
+	Transport      http.RoundTripper
+	RequestTimeout time.Duration
 }
 
 type FileDeclaration struct {
@@ -250,12 +255,9 @@ func (client LakehouseClient) callWithUploads(
 	payload json.RawMessage,
 	detailType string,
 ) (json.RawMessage, error) {
-	ctx, cancel := client.requestContext(ctx, action)
-	defer cancel()
-
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	rpcRequest, err := client.newRPCRequest(requestCtx, action, payload)
+	rpcRequest, err := newRPCRequest(requestCtx, client.Profile, action, payload, client.Token)
 	if err != nil {
 		return nil, err
 	}
@@ -944,6 +946,12 @@ func (client LakehouseClient) call(
 	action string,
 	request any,
 ) (json.RawMessage, error) {
+	if client.RequestTimeout > 0 {
+		timeout := &output.Error{Code: "API_REQUEST_TIMEOUT", Message: action + " request timed out.", ExitCode: 1}
+		requestCtx, cancel := context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
+		defer cancel()
+		ctx = requestCtx
+	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -951,7 +959,7 @@ func (client LakehouseClient) call(
 	if detailType := uploadDetailType(request); detailType != "" {
 		return client.callWithUploads(ctx, action, payload, detailType)
 	}
-	return client.Call(ctx, action, payload)
+	return Call(ctx, client.Transport, client.Profile, action, payload, client.Token)
 }
 
 func decodeLakehouseResponse(raw json.RawMessage, action string, response any) error {

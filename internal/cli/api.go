@@ -283,26 +283,26 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 		}
 	}
 
-	client, err := a.apiClient(cmd, profile)
+	apiProfile, token, err := a.prepareAPIRequest(cmd, profile)
 	if err != nil {
 		return err
 	}
-	result, err := client.Call(cmd.Context(), action, args)
+	result, err := api.Call(cmd.Context(), a.options.Transport, apiProfile, action, args, token)
 	if err != nil {
 		return err
 	}
 	return a.writer.APIResult(result)
 }
 
-func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client, error) {
+func (a *app) prepareAPIRequest(cmd *cobra.Command, profile profileContext) (config.Profile, string, error) {
 	apiProfile := profile.Profile
 	if apiProfile.RequiresOrganization() && apiProfile.OrganizationID == "" {
 		org, err := config.NormalizeOrganizationID(a.options.LookupEnv("DATALENS_ORG_ID"))
 		if err != nil {
-			return api.Client{}, err
+			return config.Profile{}, "", err
 		}
 		if org == "" {
-			return api.Client{}, &output.Error{
+			return config.Profile{}, "", &output.Error{
 				Code:     "ORGANIZATION_REQUIRED",
 				Message:  "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.",
 				ExitCode: 2,
@@ -312,13 +312,5 @@ func (a *app) apiClient(cmd *cobra.Command, profile profileContext) (api.Client,
 	}
 
 	token, err := a.resolveToken(cmd, profile)
-	if err != nil {
-		return api.Client{}, err
-	}
-
-	return api.Client{
-		Profile:   apiProfile,
-		Transport: a.options.Transport,
-		Token:     token,
-	}, nil
+	return apiProfile, token, err
 }

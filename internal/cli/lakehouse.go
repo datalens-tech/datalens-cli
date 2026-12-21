@@ -22,14 +22,19 @@ func (a *app) lakehouseSession(cmd *cobra.Command) (lakehouse.Session, error) {
 	if err != nil {
 		return lakehouse.Session{}, err
 	}
-	client, err := a.apiClient(cmd, profile)
+	apiProfile, token, err := a.prepareAPIRequest(cmd, profile)
 	if err != nil {
 		return lakehouse.Session{ProfileName: profile.name}, err
 	}
+	client := api.LakehouseClient{
+		Profile:   apiProfile,
+		Token:     token,
+		LookupEnv: a.options.LookupEnv,
+		Transport: a.options.Transport,
+	}
 	return lakehouse.Session{
 		ProfileName: profile.name,
-		Client:      api.LakehouseClient{Client: client},
+		Client:      client,
 		Output:      &a.writer,
-		LogColor:    a.options.LookupEnv("NO_COLOR") == "" && a.options.LookupEnv("TERM") != "dumb",
 	}, nil
 }

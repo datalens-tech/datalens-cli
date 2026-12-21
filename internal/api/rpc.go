@@ -12,20 +12,12 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"time"
 	"unicode/utf8"
 
 	"github.com/datalens-tech/datalens-cli/internal/buildinfo"
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
-
-type Client struct {
-	Profile        config.Profile
-	Transport      http.RoundTripper
-	Token          string `json:"-"`
-	RequestTimeout time.Duration
-}
 
 var actionName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]*$")
 
@@ -47,43 +39,40 @@ func ValidateRPC(action string, args json.RawMessage) error {
 	return nil
 }
 
-func (client Client) requestContext(ctx context.Context, action string) (context.Context, context.CancelFunc) {
-	if client.RequestTimeout <= 0 {
-		return ctx, func() {}
-	}
-	timeout := &output.Error{
-		Code:     "API_REQUEST_TIMEOUT",
-		Message:  action + " request timed out.",
-		ExitCode: 1,
-	}
-	return context.WithTimeoutCause(ctx, client.RequestTimeout, timeout)
-}
-
-func (client Client) Call(ctx context.Context, action string, args json.RawMessage) (json.RawMessage, error) {
-	ctx, cancel := client.requestContext(ctx, action)
-	defer cancel()
-
+func Call(
+	ctx context.Context,
+	transport http.RoundTripper,
+	profile config.Profile,
+	action string,
+	args json.RawMessage,
+	token string,
+) (json.RawMessage, error) {
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	request, err := client.newRPCRequest(requestCtx, action, args)
+	request, err := newRPCRequest(requestCtx, profile, action, args, token)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := sendRPCRequest(client.Transport, request)
+	response, err := sendRPCRequest(transport, request)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	return readRPCResponse(ctx, response, cancelRequest, client.Token)
+	return readRPCResponse(ctx, response, cancelRequest, token)
 }
 
-func (client Client) newRPCRequest(ctx context.Context, action string, args json.RawMessage) (*http.Request, error) {
+func newRPCRequest(
+	ctx context.Context,
+	profile config.Profile,
+	action string,
+	args json.RawMessage,
+	token string,
+) (*http.Request, error) {
 	if err := ValidateRPC(action, args); err != nil {
 		return nil, err
 	}
 
-	profile := client.Profile
 	target := profile.RPCBaseURL() + "/rpc/" + action
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(args))
 	if err != nil {
@@ -102,7 +91,7 @@ func (client Client) newRPCRequest(ctx context.Context, action string, args json
 	if profile.Installation == "yateam" {
 		scheme = "OAuth"
 	}
-	req.Header.Set("Authorization", scheme+" "+client.Token)
+	req.Header.Set("Authorization", scheme+" "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-dl-api-version", buildinfo.APIVersion)

@@ -13,20 +13,19 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/datalens-tech/datalens-cli/internal/config"
 	"github.com/datalens-tech/datalens-cli/internal/output"
 )
 
-func testRPCClient(t *testing.T, profile config.Profile, transport http.RoundTripper, token string) Client {
+func testRPCProfile(t *testing.T, profile config.Profile) config.Profile {
 	t.Helper()
 	profile, err := config.NormalizeProfile(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Client{Profile: profile, Transport: transport, Token: token}
+	return profile
 }
 
 func TestRPCInstallationHeadersAndPayload(t *testing.T) {
@@ -58,8 +57,7 @@ func TestRPCInstallationHeadersAndPayload(t *testing.T) {
 			}))
 			defer srv.Close()
 			p := config.Profile{Installation: test.installation, APIEndpoint: srv.URL + "/custom/api/", Endpoint: srv.URL, OrganizationID: test.org}
-			client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
-			res, err := client.Call(t.Context(), "getDetails", json.RawMessage(args))
+			res, err := Call(t.Context(), srv.Client().Transport, testRPCProfile(t, p), "getDetails", json.RawMessage(args), "fake-token")
 			if err != nil || string(res) != "[9007199254740993]" {
 				t.Fatalf("got %s, %v", res, err)
 			}
@@ -99,8 +97,7 @@ func TestRPCErrorHandling(t *testing.T) {
 			io.WriteString(w, tc.body)
 		}))
 		p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-		client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
-		_, err := client.Call(t.Context(), "test", json.RawMessage("{}"))
+		_, err := Call(t.Context(), srv.Client().Transport, p, "test", json.RawMessage("{}"), "fake-token")
 		srv.Close()
 		requireCode(t, err, tc.code, tc.exit)
 		if strings.Contains(err.Error(), "server-only-detail") {
@@ -132,27 +129,6 @@ func TestPermanentTransportError(t *testing.T) {
 	}
 }
 
-func TestRPCRequestTimeoutDuringResponse(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		transport := exchangeTransport(func(r *http.Request) (*http.Response, error) {
-			body := responseReaderFunc(func([]byte) (int, error) {
-				<-r.Context().Done()
-				return 0, r.Context().Err()
-			})
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
-		})
-		client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
-		client.RequestTimeout = time.Second
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		_, err := client.Call(ctx, "getDetails", json.RawMessage("{}"))
-		requireCode(t, err, "API_REQUEST_TIMEOUT", 1)
-		if ctx.Err() != nil {
-			t.Fatal("request timeout cancelled the command")
-		}
-	})
-}
-
 func TestRPCCancelDuringResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -165,10 +141,9 @@ func TestRPCCancelDuringResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-	client := testRPCClient(t, p, srv.Client().Transport, "fake-token")
 	done := make(chan error, 1)
 	go func() {
-		_, err := client.Call(ctx, "test", json.RawMessage("{}"))
+		_, err := Call(ctx, srv.Client().Transport, p, "test", json.RawMessage("{}"), "fake-token")
 		done <- err
 	}()
 	select {
@@ -196,8 +171,8 @@ func TestRPCCancelAtResponseEOF(t *testing.T) {
 	transport := exchangeTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 	})
-	client := testRPCClient(t, config.Profile{Installation: "yateam"}, transport, "fake-token")
-	result, err := client.Call(ctx, "test", json.RawMessage("{}"))
+	profile := testRPCProfile(t, config.Profile{Installation: "yateam"})
+	result, err := Call(ctx, transport, profile, "test", json.RawMessage("{}"), "fake-token")
 	if result != nil || !errors.Is(err, cause) {
 		t.Fatalf("got %s, %v; want cancellation cause %v", result, err, cause)
 	}

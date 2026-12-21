@@ -91,7 +91,7 @@ func newLogOutput(
 	logs.terminal = logTerminal{
 		stdout: isTerminal(logs.Out),
 		stderr: isTerminal(logs.Err),
-		color:  session.LogColor,
+		color:  session.Client.LookupEnv("NO_COLOR") == "" && session.Client.LookupEnv("TERM") != "dumb",
 	}
 	// Keep standalone log records and async execution IDs usable in pipelines.
 	if cmd.Name() == "logs" || isAsyncExecution(cmd) {

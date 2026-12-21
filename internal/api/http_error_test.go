@@ -33,8 +33,8 @@ func TestHTTPErrorDiagnostics(t *testing.T) {
 			tr := exchangeTransport(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"X-Request-Id": {"header-id"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})
-			client := testRPCClient(t, config.Profile{Installation: "yateam"}, tr, credential)
-			_, err := client.Call(t.Context(), "getWorkbook", json.RawMessage("{}"))
+			profile := testRPCProfile(t, config.Profile{Installation: "yateam"})
+			_, err := Call(t.Context(), tr, profile, "getWorkbook", json.RawMessage("{}"), credential)
 			var failure *output.Error
 			if !errors.As(err, &failure) || failure.Code != "API_ERROR" || failure.ExitCode != 1 || failure.HTTPStatus != 400 ||
 				failure.APICode != tc.code || failure.APIMessage != tc.message || failure.RequestID != tc.requestID {
@@ -75,7 +75,6 @@ func TestStalledHTTPErrorBodyKeepsStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	profile := config.Profile{Installation: "on-premises", Endpoint: srv.URL, APIEndpoint: srv.URL}
-	client := testRPCClient(t, profile, srv.Client().Transport, "token")
-	_, err := client.Call(ctx, "test", json.RawMessage("{}"))
+	_, err := Call(ctx, srv.Client().Transport, profile, "test", json.RawMessage("{}"), "token")
 	requireCode(t, err, "AUTH_REJECTED", 3)
 }

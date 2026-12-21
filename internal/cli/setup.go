@@ -99,7 +99,7 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 		options = append(options, accountKey)
 	}
 
-	choice, err := p.choice("How would you like to authenticate?", options...)
+	choice, err := p.choice("\nHow would you like to authenticate?", options...)
 	if err != nil {
 		return "", "", err
 	}
@@ -170,6 +170,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 	if err != nil {
 		return err
 	}
+	fmt.Fprintln(prompt.out)
 	if profile.Installation == "on-premises" || profile.Installation == "stackland" {
 		question := "DataLens UI endpoint (HTTPS URL): "
 		for {
@@ -264,6 +265,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 			defer cancel()
 		}
 
+		fmt.Fprintln(prompt.out)
 		if err := a.login(ctx, saved); err != nil {
 			fmt.Fprintf(prompt.out, "To retry sign-in, run 'datalens auth login --profile=%s'.\n", name)
 			return err
@@ -293,7 +295,7 @@ func (p setupPrompt) confirmProfile(name string, profile config.Profile, authent
 	if _, err := io.WriteString(p.out, summary.String()); err != nil {
 		return false, err
 	}
-	question := "Create and activate this profile? [Y/n] "
+	question := "\nCreate and activate this profile? [Y/n] "
 	for {
 		answer, err := p.line(question)
 		if err != nil {

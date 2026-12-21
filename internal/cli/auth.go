@@ -139,7 +139,7 @@ func (a *app) logoutCommand() *cobra.Command {
 			}
 			return a.writer.Result(
 				map[string]string{"name": profile.name},
-				fmt.Sprintf("Cleared the local Cloud session for profile %s.", profile.name),
+				fmt.Sprintf("Cleared the local Cloud session for profile %s.\n", profile.name),
 			)
 		},
 	}

@@ -99,9 +99,6 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 	if err := c.exchange(ctx, key, form, &newSession); err != nil {
 		return err
 	}
-	if newSession.Refresh == "" {
-		return failure("Cloud IAM did not issue a refresh token. Check IAM refresh token quotas.")
-	}
 
 	newSession.SubjectID, err = c.userInfo(ctx, newSession.Access)
 	if err != nil {
@@ -114,10 +111,18 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 	if newSession.ProfileID == uuid.Nil() {
 		newSession.ProfileID = uuid.New()
 	}
+
 	if err := c.saveSession(ctx, newSession); err != nil {
 		return err
 	}
+
 	c.profile.ProfileState = newSession.binding()
+
+	if newSession.Refresh == "" {
+		fmt.Fprint(out, "\nWarning: Yandex Cloud did not issue a refresh token.\n"+
+			"You'll need to sign in again when your IAM token expires.\n"+
+			"Check whether you've reached your IAM refresh token quota.\n\n")
+	}
 	return nil
 }
 
@@ -166,7 +171,7 @@ func (c Client) currentSession(ctx context.Context) (session, error) {
 	if json.Unmarshal(data, &saved) != nil ||
 		saved.binding() != profile.ProfileState || saved.API != profile.RPCBaseURL() ||
 		saved.Issuer != profile.OAuthEndpoint || saved.ClientID != clientID || saved.KeyID == "" ||
-		!validToken(saved.Refresh) || !validToken(saved.Access) {
+		!validToken(saved.Access) || (saved.Refresh != "" && !validToken(saved.Refresh)) {
 		return session{}, c.loginRequired()
 	}
 	return saved, nil
@@ -190,8 +195,13 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 	if err != nil {
 		return AccessToken{}, err
 	}
+
 	if current.fresh(c.now()) {
 		return current.accessToken(), nil
+	}
+
+	if current.Refresh == "" {
+		return AccessToken{}, c.loginRequired()
 	}
 
 	data, err := c.store.ReadDPoPKey()

@@ -237,6 +237,45 @@ func TestLoginAndRefresh(t *testing.T) {
 	}
 }
 
+func TestLoginWithoutRefreshToken(t *testing.T) {
+	client := testClient(t)
+	now := time.Now()
+	client.now = func() time.Time { return now }
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		if r.FormValue("grant_type") != "authorization_code" {
+			t.Fatal("unexpected refresh request")
+		}
+		return response(200, `{"access_token":"access","expires_in":3600}`), nil
+	})
+
+	var out bytes.Buffer
+	if err := client.Login(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "did not issue a refresh token") != 1 {
+		t.Fatalf("expected a single warning, got %q", out.String())
+	}
+
+	expires := now.Add(time.Hour)
+	for _, instant := range []time.Time{now, expires.Add(-61 * time.Second)} {
+		now = instant
+		token, err := client.Token(t.Context())
+		if err != nil || token.Value != "access" || !token.ExpiresAt.Equal(expires) {
+			t.Fatalf("expected the saved IAM token before expiry, err=%v", err)
+		}
+	}
+
+	now = expires.Add(-time.Minute)
+	_, err := client.Token(t.Context())
+	var problem *output.Error
+	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" {
+		t.Fatalf("expected sign-in one minute before expiry, got %v", err)
+	}
+}
+
 func TestLateRefreshDoesNotRestoreLoggedOutSession(t *testing.T) {
 	ctx := t.Context()
 	client := testClient(t)
@@ -322,7 +361,7 @@ func TestLoginAndRefreshFailuresPreserveSession(t *testing.T) {
 		login    bool
 		wantCode string
 	}{
-		{200, `{"access_token":"secret","expires_in":3600}`, true, "AUTH_CLOUD_FAILED"},
+		{200, `{"access_token":"secret","refresh_token":"invalid token","expires_in":3600}`, true, "AUTH_CLOUD_FAILED"},
 		{400, `{"error":"invalid_token"}`, true, "AUTH_CLOUD_FAILED"},
 		{400, `{"error":"invalid_dpop_proof"}`, false, "AUTH_CLOUD_FAILED"},
 		{401, `{"error_description":"secret"}`, false, "AUTH_LOGIN_REQUIRED"},

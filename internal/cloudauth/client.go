@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,12 +20,13 @@ import (
 const clientID = "yc.oauth.datalens-public-api"
 
 type Client struct {
-	store       config.Store
-	name        string
-	profile     config.Profile
-	transport   http.RoundTripper
-	OpenBrowser func(context.Context, string) error
-	now         func() time.Time
+	store              config.Store
+	name               string
+	profile            config.Profile
+	transport          http.RoundTripper
+	OpenBrowser        func(context.Context, string) error
+	ConfirmFileStorage func(context.Context) error
+	now                func() time.Time
 }
 
 func New(store config.Store, name string, profile config.Profile, transport http.RoundTripper) *Client {
@@ -62,7 +64,14 @@ func (c Client) loginRequired() error {
 }
 
 func (c *Client) Login(ctx context.Context, out io.Writer) error {
-	data, err := c.store.EnsureDPoPKey(ctx, generateDPoPKey)
+	data, err := c.store.EnsureDPoPKey(ctx, false, generateDPoPKey)
+	if errors.Is(err, config.ErrFileStorageConsent) && c.ConfirmFileStorage != nil {
+		// Wait outside the config lock, then recheck the storage and shared key.
+		if err := c.ConfirmFileStorage(ctx); err != nil {
+			return err
+		}
+		data, err = c.store.EnsureDPoPKey(ctx, true, generateDPoPKey)
+	}
 	if err != nil {
 		return err
 	}

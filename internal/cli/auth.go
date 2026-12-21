@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/datalens-tech/datalens-cli/internal/cloudauth"
@@ -18,7 +19,51 @@ const loginTimeout = 5 * time.Minute
 func (a *app) cloudClient(profile profileContext) *cloudauth.Client {
 	cloud := cloudauth.New(config.Store{Dir: profile.dir}, profile.name, profile.Profile, a.options.Transport)
 	cloud.OpenBrowser = a.options.OpenBrowser
+	cloud.ConfirmFileStorage = a.confirmFileStorage
 	return cloud
+}
+
+func (a *app) canPromptForSignIn() bool {
+	return !a.nonInteractive && a.format != "json" && a.options.OutputsAreTerminals && !a.inCI()
+}
+
+func (a *app) confirmFileStorage(ctx context.Context) error {
+	if a.allowFileStorage {
+		return nil
+	}
+	required := &output.Error{
+		Code: "CONFIRMATION_REQUIRED", ExitCode: 2,
+		Message: "The system keyring is unavailable. Retry in an interactive terminal or pass --confirm-weak-credentials-storage to allow encrypted files for all Cloud OAuth profiles in this configuration.",
+	}
+	if !a.canPromptForSignIn() {
+		return required
+	}
+
+	const prompt = "The system keyring is unavailable.\n" +
+		"The CLI can use encrypted files instead, but this is less secure.\n\n" +
+		"Use encrypted file storage for all Cloud OAuth profiles? [y/N] "
+	if _, err := fmt.Fprint(a.options.Err, prompt); err != nil {
+		return err
+	}
+
+	scanner := bufio.NewScanner(a.options.In)
+	scanned := make(chan bool, 1)
+	go func() { scanned <- scanner.Scan() }()
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case ok := <-scanned:
+		if !ok {
+			return required
+		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(scanner.Text())) {
+	case "y", "yes":
+		return nil
+	default:
+		return &output.Error{Code: "CONFIRMATION_DECLINED", ExitCode: 1, Message: "Sign-in cancelled. Enable the system keyring or retry sign-in to allow encrypted files."}
+	}
 }
 
 func (a *app) oauthProfile() (profileContext, error) {
@@ -149,8 +194,7 @@ func (a *app) sessionToken(cmd *cobra.Command, profile profileContext) (cloudaut
 	token, err := cloud.Token(cmd.Context())
 
 	var problem *output.Error
-	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" ||
-		a.nonInteractive || a.format == "json" || !a.options.OutputsAreTerminals || a.inCI() {
+	if !errors.As(err, &problem) || problem.Code != "AUTH_LOGIN_REQUIRED" || !a.canPromptForSignIn() {
 		return token, err
 	}
 

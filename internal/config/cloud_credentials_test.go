@@ -28,9 +28,9 @@ func testKey() ([]byte, error) { return []byte("private-key-secret"), nil }
 func TestConcurrentDPoPKeyInitialization(t *testing.T) {
 	store := oauthStore(t)
 	ctx := t.Context()
-	key, err := store.EnsureDPoPKey(ctx, func() ([]byte, error) {
+	key, err := store.EnsureDPoPKey(ctx, false, func() ([]byte, error) {
 		// Start a second sign-in while the first key is still being generated.
-		_, err := store.EnsureDPoPKey(ctx, func() ([]byte, error) {
+		_, err := store.EnsureDPoPKey(ctx, false, func() ([]byte, error) {
 			t.Fatal("second sign-in started generating another key")
 			return nil, nil
 		})
@@ -44,7 +44,7 @@ func TestConcurrentDPoPKeyInitialization(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store.Dir, ".config.lock"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := store.EnsureDPoPKey(ctx, testKey)
+	saved, err := store.EnsureDPoPKey(ctx, false, testKey)
 	if err != nil || !bytes.Equal(saved, key) {
 		t.Fatalf("expected to reuse the key while config is locked: %v", err)
 	}
@@ -52,11 +52,11 @@ func TestConcurrentDPoPKeyInitialization(t *testing.T) {
 
 func TestSharedKeyInitialization(t *testing.T) {
 	store := oauthStore(t)
-	key, err := store.EnsureDPoPKey(t.Context(), testKey)
+	key, err := store.EnsureDPoPKey(t.Context(), false, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := store.EnsureDPoPKey(t.Context(), func() ([]byte, error) {
+	saved, err := store.EnsureDPoPKey(t.Context(), false, func() ([]byte, error) {
 		t.Fatal("regenerated the shared key")
 		return nil, nil
 	})
@@ -65,7 +65,7 @@ func TestSharedKeyInitialization(t *testing.T) {
 	}
 
 	otherStore := oauthStore(t)
-	data, err := otherStore.EnsureDPoPKey(t.Context(), func() ([]byte, error) { return []byte("other"), nil })
+	data, err := otherStore.EnsureDPoPKey(t.Context(), false, func() ([]byte, error) { return []byte("other"), nil })
 	if err != nil || string(data) != "other" {
 		t.Fatal("key shared across configuration directories")
 	}
@@ -79,7 +79,7 @@ func TestSharedKeyInitialization(t *testing.T) {
 		t.Fatal("static-token profiles should not need keyring access")
 	}
 
-	_, err = store.EnsureDPoPKey(t.Context(), testKey)
+	_, err = store.EnsureDPoPKey(t.Context(), false, testKey)
 	requireCode(t, err, "CONFIG_IO")
 	doc, err := store.Load()
 	if err != nil || doc.CredentialStorage != storageKeyring {
@@ -92,7 +92,7 @@ func TestKeyringErrorsDoNotSelectFileStorage(t *testing.T) {
 	for _, cause := range []error{os.ErrPermission, errors.New("locked secret"), keyring.ErrSetDataTooBig} {
 		keyring.MockInitWithError(cause)
 		store := oauthStore(t)
-		_, err := store.EnsureDPoPKey(t.Context(), testKey)
+		_, err := store.EnsureDPoPKey(t.Context(), true, testKey)
 		requireCode(t, err, "CONFIG_IO")
 		if strings.Contains(err.Error(), "secret") {
 			t.Fatal("exposed provider diagnostics")
@@ -109,7 +109,7 @@ func TestEncryptedFallback(t *testing.T) {
 	t.Cleanup(keyring.MockInit)
 	store := oauthStore(t)
 	ctx := t.Context()
-	key, err := store.EnsureDPoPKey(ctx, testKey)
+	key, err := store.EnsureDPoPKey(ctx, true, testKey)
 	if err != nil {
 		t.Fatalf("no encrypted fallback: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestEncryptedFallback(t *testing.T) {
 func TestDeleteInvalidOAuthProfileRemovesSession(t *testing.T) {
 	store := oauthStore(t)
 	ctx := t.Context()
-	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
+	if _, err := store.EnsureDPoPKey(ctx, false, testKey); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()
@@ -212,7 +212,7 @@ func TestDeleteInvalidOAuthProfileRemovesSession(t *testing.T) {
 func TestSaveSessionChecksOriginalProfile(t *testing.T) {
 	store := oauthStore(t)
 	ctx := t.Context()
-	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
+	if _, err := store.EnsureDPoPKey(ctx, false, testKey); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()

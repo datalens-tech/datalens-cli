@@ -12,7 +12,7 @@ import (
 func TestSessionLockIsPerProfile(t *testing.T) {
 	store := oauthStore(t)
 	ctx := t.Context()
-	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
+	if _, err := store.EnsureDPoPKey(ctx, false, testKey); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()

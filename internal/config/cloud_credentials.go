@@ -188,8 +188,10 @@ func (s Store) ReadDPoPKey() ([]byte, error) {
 	return s.readCredential(dpopAccount)
 }
 
+var ErrFileStorageConsent = errors.New("system keyring unavailable, file storage requires confirmation")
+
 // Only sign-in may generate a key. Refresh must fail if the original key is missing.
-func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error)) ([]byte, error) {
+func (s Store) EnsureDPoPKey(ctx context.Context, allowFileStorage bool, generate func() ([]byte, error)) ([]byte, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
@@ -211,6 +213,9 @@ func (s Store) EnsureDPoPKey(ctx context.Context, generate func() ([]byte, error
 
 		key, err = creds.ensureKey(ctx, generate)
 		if doc.CredentialStorage == "" && unavailable(err) {
+			if !allowFileStorage {
+				return ErrFileStorageConsent
+			}
 			creds.storage = storageFile
 			key, err = creds.ensureKey(ctx, generate)
 		}

@@ -37,16 +37,17 @@ type Options struct {
 }
 
 type app struct {
-	options        Options
-	profile        string
-	authToken      string
-	format         string
-	timeout        time.Duration
-	nonInteractive bool
-	debug          bool
-	writer         output.Writer
-	prompter       confirmation.Prompter
-	withExtraTime  func(*cobra.Command, time.Duration, func(context.Context) error) error
+	options          Options
+	allowFileStorage bool
+	profile          string
+	authToken        string
+	format           string
+	timeout          time.Duration
+	nonInteractive   bool
+	debug            bool
+	writer           output.Writer
+	prompter         confirmation.Prompter
+	withExtraTime    func(*cobra.Command, time.Duration, func(context.Context) error) error
 }
 
 func Execute(ctx context.Context, args []string, options Options) int {
@@ -276,6 +277,7 @@ func (a *app) root() *cobra.Command {
 	flags := root.PersistentFlags()
 	flags.StringVar(&a.profile, "profile", "", "Select a profile for RPC, schemas, tenant settings, or profiles list")
 	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request (static-token profiles only)")
+	flags.BoolVar(&a.allowFileStorage, "confirm-weak-credentials-storage", false, "Allow encrypted files for all Cloud OAuth profiles if the system keyring is unavailable on first sign-in")
 	flags.StringVar(&a.format, "format", "text", "Output format: text or json")
 	flags.DurationVar(&a.timeout, "timeout", 30*time.Second, "Command timeout (interactive prompts wait unless explicitly set)")
 	flags.BoolVar(&a.nonInteractive, "non-interactive", false, "Disable interactive prompts")

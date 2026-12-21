@@ -119,6 +119,14 @@ on your first interactive API request.
 The CLI links your profile to the Yandex Cloud account you choose when you first sign in.
 It saves your session and automatically refreshes the IAM token when needed.
 
+On first sign-in, the CLI tries to store your tokens and DPoP key in the system keyring.
+If the keyring is unavailable, the CLI asks before using encrypted files. The default is **No**.
+Using encrypted files is less secure than using the system keyring.
+The CLI remembers your storage choice for all Cloud OAuth profiles in the same configuration.
+
+Pass `--confirm-weak-credentials-storage` to allow this fallback without the storage prompt.
+The flag does not skip browser sign-in or change an existing storage choice.
+
 These commands work with Cloud profiles that use `oauth` authentication.
 
 | Command | What it does |

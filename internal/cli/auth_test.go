@@ -47,6 +47,84 @@ const (
 	openBrowserPrompt = "\nPress Enter to open your browser..."
 )
 
+func TestCloudFileStorageConsent(t *testing.T) {
+	const flag = "--confirm-weak-credentials-storage"
+	for _, tc := range []struct {
+		name, input string
+		args        []string
+		redirected  bool
+		prompt      bool
+		exit        int
+	}{
+		{"default no", "\n", []string{"auth", "login"}, false, true, 1},
+		{"declined", "no\n", []string{"auth", "login"}, false, true, 1},
+		{"no terminal", "yes\n", []string{"auth", "login"}, true, false, 2},
+		{"flag", "", []string{flag, "auth", "login"}, true, false, 0},
+		{"setup", "1\n\norg\nwork\nyes\ny\n", []string{"setup"}, false, true, 0},
+		{"profile confirmation only", "1\n\norg\nwork\nyes\n", []string{"setup"}, false, true, 2},
+		{"automatic sign-in", "\nyes\n", []string{"auth", "create-token"}, false, true, 0},
+		{"automatic sign-in declined storage", "\n\n", []string{"auth", "create-token"}, false, true, 1},
+		{"API request", "\n", []string{"tenant", "settings", "show", flag}, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+			t.Cleanup(keyring.MockInit)
+			opts, store := setupOptions(t, "")
+			var answers []io.Reader
+			for line := range strings.Lines(tc.input) {
+				answers = append(answers, strings.NewReader(line))
+			}
+			opts.In = io.MultiReader(answers...)
+			opts.OutputsAreTerminals = !tc.redirected
+			if tc.args[0] != "setup" {
+				if err := store.Create(t.Context(), "work", config.Profile{Installation: "cloud", OrganizationID: "org"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts.OpenBrowser = func(ctx context.Context, address string) error {
+				if tc.exit != 0 {
+					t.Error("opened browser without storage consent")
+				}
+				return browserCallback("code=test")(ctx, address)
+			}
+			opts.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/oauth/token":
+					return schemaResponse(`{"access_token":"access","refresh_token":"refresh","expires_in":3600}`), nil
+				case "/oauth/userinfo":
+					return schemaResponse(`{"sub":"account"}`), nil
+				case "/rpc/getTenantDetails":
+					return schemaResponse(`{}`), nil
+				default:
+					return serveSchema(r)
+				}
+			})
+			result := execute(t.Context(), opts, tc.args...)
+			if result.code != tc.exit || strings.Contains(result.stderr, "less secure") != tc.prompt ||
+				strings.Contains(result.stderr, "[y/N]") != tc.prompt {
+				t.Fatal(result)
+			}
+			doc, err := store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.exit != 0 {
+				files, err := filepath.Glob(filepath.Join(store.Dir, "*.enc"))
+				if err != nil || len(files) != 0 || doc.CredentialStorage != "" {
+					t.Fatal("saved credentials or storage choice without consent")
+				}
+				if tc.redirected && !strings.Contains(result.stderr, flag) {
+					t.Fatal("missing instructions for allowing file storage")
+				}
+				return
+			}
+			if session, err := store.ReadSession("work"); err != nil || len(session) == 0 || doc.CredentialStorage != "file" {
+				t.Fatalf("expected a file-backed session: %v", err)
+			}
+		})
+	}
+}
+
 func TestCloudSessionCommands(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

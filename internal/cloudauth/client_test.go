@@ -265,10 +265,41 @@ func TestLateRefreshDoesNotRestoreLoggedOutSession(t *testing.T) {
 	}
 }
 
+func TestLoginRechecksStorageAfterConsent(t *testing.T) {
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	t.Cleanup(keyring.MockInit)
+	client := testClient(t)
+	var otherKey []byte
+	client.ConfirmFileStorage = func(ctx context.Context) error {
+		// Another command initializes the keyring while the prompt is open.
+		keyring.MockInit()
+		var err error
+		otherKey, err = client.store.EnsureDPoPKey(ctx, false, generateDPoPKey)
+		return err
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client.OpenBrowser = func(context.Context, string) error {
+		cancel()
+		return nil
+	}
+	if err := client.Login(ctx, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	doc, err := client.store.Load()
+	if err != nil || doc.CredentialStorage != "keyring" {
+		t.Fatal("overrode the other command's storage selection or held the config lock during confirmation")
+	}
+	if data, err := client.store.ReadDPoPKey(); err != nil || len(data) == 0 || !bytes.Equal(data, otherKey) {
+		t.Fatal("did not preserve the other command's key")
+	}
+}
+
 func TestLoginAndRefreshFailuresPreserveSession(t *testing.T) {
 	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	t.Cleanup(keyring.MockInit)
 	client := testClient(t)
+	client.ConfirmFileStorage = func(context.Context) error { return nil }
 	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"account-1"}`), nil
@@ -282,6 +313,7 @@ func TestLoginAndRefreshFailuresPreserveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	client.ConfirmFileStorage = nil
 	before, _ := client.store.ReadSession(client.name)
 	for _, tc := range []struct {
 		status   int

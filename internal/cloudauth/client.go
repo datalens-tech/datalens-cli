@@ -129,7 +129,7 @@ func (c Client) currentSession(ctx context.Context) (session, error) {
 		return session{}, err
 	}
 
-	if profile.AuthType != config.AuthBrowser || profile.SubjectID != c.profile.SubjectID ||
+	if profile.AuthType != config.AuthOAuth || profile.SubjectID != c.profile.SubjectID ||
 		profile.OAuthEndpoint != c.profile.OAuthEndpoint || profile.RPCBaseURL() != c.profile.RPCBaseURL() {
 		return session{}, failure("The profile changed. Review its settings and retry.")
 	}

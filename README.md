@@ -84,16 +84,16 @@ datalens profiles activate work
 
 Profile selection order is `--profile`, `DATALENS_PROFILE`, then the active profile. If the configuration omits the active profile, the CLI uses the alphabetically first saved profile. If `DATALENS_PROFILE` names a missing profile, `datalens profiles list` shows the saved profiles with a warning and leaves the selection empty. Cloud and Stackland use the organization saved with `--organization`, or `DATALENS_ORG_ID` if none was saved.
 
-Each profile uses a single authentication method. Select it with `--auth-type` or accept the default. Run `datalens profiles list` to see the method for each profile.
+Each profile stores its authentication method in `authType`. Select it with `--auth-type` or accept the default. Run `datalens profiles list` to see the method for each profile.
 
 | Authentication method | Availability | How the CLI gets a token |
 | --- | --- | --- |
-| `browser` | Cloud only, default for `cloud` | Use the saved Cloud session and refresh the IAM token when needed. |
-| `manual` | All installations, default for `yateam`, `on-premises`, and `stackland` | Read a token supplied by the caller. |
+| `oauth` | Cloud only, default for `cloud` | Use the saved Cloud session and refresh the IAM token when needed. |
+| `static-token` | All installations, default for `yateam`, `on-premises`, and `stackland` | Read a token supplied by the caller. |
 | `token-command` | All installations | Run the helper specified by `--token-cmd`. |
 | `service-account` | On-premises only | Exchange a signed JWT using the configured service account key. |
 
-The `manual` method uses the first available token source in the following order.
+The `static-token` method uses the first available token source in the following order.
 
 1. `--auth-token`
 2. `DATALENS_OAUTH_TOKEN` (Yandex Team only)
@@ -119,7 +119,7 @@ on your first interactive API request.
 The CLI links your profile to the Yandex Cloud account you choose when you first sign in.
 It saves your session and automatically refreshes the IAM token when needed.
 
-These commands work with Cloud profiles that use `browser` authentication.
+These commands work with Cloud profiles that use `oauth` authentication.
 
 | Command | What it does |
 | --- | --- |
@@ -241,7 +241,7 @@ Run `make check` for formatting and vet, `make test` for Go tests with the race 
 
 ### Create a Lakehouse Job
 
-Select a Cloud profile configured for your DataLens organization. For a `manual` profile, you can pass an IAM token in `--auth-token`. If you already have an authenticated `yc` profile, you can get a token with `yc iam create-token`.
+Select a Cloud profile configured for your DataLens organization. For a `static-token` profile, you can pass an IAM token in `--auth-token`. If you already have an authenticated `yc` profile, you can get a token with `yc iam create-token`.
 
 ```sh
 datalens lakehouse jobs create --profile=ci --auth-token="$IAM_TOKEN" \

@@ -55,7 +55,7 @@ func (s Store) ReadSession(name string) ([]byte, error) {
 
 func (s Store) sessionCredentials(doc Document, name string, expected Profile) (credentials, error) {
 	entry, ok := doc.Profiles[name]
-	if !ok || entry.AuthType != AuthBrowser || !reflect.DeepEqual(entry.Profile, expected) {
+	if !ok || entry.AuthType != AuthOAuth || !reflect.DeepEqual(entry.Profile, expected) {
 		return credentials{}, failure("PROFILE_CHANGED", "The profile changed. Review its settings and retry.")
 	}
 	return s.credentials(doc.CredentialStorage)

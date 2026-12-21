@@ -43,7 +43,7 @@ func testClient(t *testing.T) *Client {
 		Endpoint:      "https://preprod.datalens.ru",
 		APIEndpoint:   "https://api.preprod.datalens.tech",
 		OAuthEndpoint: "https://auth-preprod.yandex.cloud",
-		AuthType:      config.AuthBrowser,
+		AuthType:      config.AuthOAuth,
 	}
 	if err := store.Create(t.Context(), "work", profile); err != nil {
 		t.Fatal(err)

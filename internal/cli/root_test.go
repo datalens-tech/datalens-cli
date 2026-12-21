@@ -232,7 +232,7 @@ func TestCustomProfileEndpoints(t *testing.T) {
 	result := execute(context.Background(), options, "profiles", "list", "--format=json")
 	want := map[string]any{
 		"name": "corp", "installationType": "on-premises", "endpoint": "https://corp.example.com",
-		"apiEndpoint": "https://rpc.example.com/dl", "authType": "manual",
+		"apiEndpoint": "https://rpc.example.com/dl", "authType": "static-token",
 	}
 	if got := document(t, result.stdout)["profiles"].([]any)[0]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("custom profile: %#v", got)

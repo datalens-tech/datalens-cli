@@ -14,7 +14,7 @@ import (
 
 func init() { keyring.MockInit() }
 
-func browserStore(t *testing.T) Store {
+func oauthStore(t *testing.T) Store {
 	t.Helper()
 	store := testStore(t)
 	if err := store.Create(t.Context(), "work", Profile{Installation: "cloud"}); err != nil {
@@ -26,7 +26,7 @@ func browserStore(t *testing.T) Store {
 func testKey() ([]byte, error) { return []byte("private-key-secret"), nil }
 
 func TestConcurrentDPoPKeyInitialization(t *testing.T) {
-	store := browserStore(t)
+	store := oauthStore(t)
 	ctx := t.Context()
 	key, err := store.EnsureDPoPKey(ctx, func() ([]byte, error) {
 		// Start a second sign-in while the first key is still being generated.
@@ -51,7 +51,7 @@ func TestConcurrentDPoPKeyInitialization(t *testing.T) {
 }
 
 func TestSharedKeyInitialization(t *testing.T) {
-	store := browserStore(t)
+	store := oauthStore(t)
 	key, err := store.EnsureDPoPKey(t.Context(), testKey)
 	if err != nil {
 		t.Fatal(err)
@@ -64,19 +64,19 @@ func TestSharedKeyInitialization(t *testing.T) {
 		t.Fatalf("failed to reuse the shared key: %v", err)
 	}
 
-	otherStore := browserStore(t)
+	otherStore := oauthStore(t)
 	data, err := otherStore.EnsureDPoPKey(t.Context(), func() ([]byte, error) { return []byte("other"), nil })
 	if err != nil || string(data) != "other" {
 		t.Fatal("key shared across configuration directories")
 	}
 
-	if err := store.Create(t.Context(), "manual", Profile{Installation: "cloud", AuthType: AuthManual}); err != nil {
+	if err := store.Create(t.Context(), "static-token", Profile{Installation: "cloud", AuthType: AuthStaticToken}); err != nil {
 		t.Fatal(err)
 	}
 	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	t.Cleanup(keyring.MockInit)
-	if _, err := store.Delete(t.Context(), "manual", nil); err != nil {
-		t.Fatal("manual profiles should not need keyring access")
+	if _, err := store.Delete(t.Context(), "static-token", nil); err != nil {
+		t.Fatal("static-token profiles should not need keyring access")
 	}
 
 	_, err = store.EnsureDPoPKey(t.Context(), testKey)
@@ -91,7 +91,7 @@ func TestKeyringErrorsDoNotSelectFileStorage(t *testing.T) {
 	t.Cleanup(keyring.MockInit)
 	for _, cause := range []error{os.ErrPermission, errors.New("locked secret"), keyring.ErrSetDataTooBig} {
 		keyring.MockInitWithError(cause)
-		store := browserStore(t)
+		store := oauthStore(t)
 		_, err := store.EnsureDPoPKey(t.Context(), testKey)
 		requireCode(t, err, "CONFIG_IO")
 		if strings.Contains(err.Error(), "secret") {
@@ -107,7 +107,7 @@ func TestKeyringErrorsDoNotSelectFileStorage(t *testing.T) {
 func TestEncryptedFallback(t *testing.T) {
 	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	t.Cleanup(keyring.MockInit)
-	store := browserStore(t)
+	store := oauthStore(t)
 	ctx := t.Context()
 	key, err := store.EnsureDPoPKey(ctx, testKey)
 	if err != nil {
@@ -171,8 +171,8 @@ func TestEncryptedFallback(t *testing.T) {
 	}
 }
 
-func TestDeleteInvalidBrowserProfileRemovesSession(t *testing.T) {
-	store := browserStore(t)
+func TestDeleteInvalidOAuthProfileRemovesSession(t *testing.T) {
+	store := oauthStore(t)
 	ctx := t.Context()
 	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestDeleteInvalidBrowserProfileRemovesSession(t *testing.T) {
 }
 
 func TestSaveSessionChecksOriginalProfile(t *testing.T) {
-	store := browserStore(t)
+	store := oauthStore(t)
 	ctx := t.Context()
 	if _, err := store.EnsureDPoPKey(ctx, testKey); err != nil {
 		t.Fatal(err)

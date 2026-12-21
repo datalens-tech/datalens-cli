@@ -106,13 +106,13 @@ func (p *setupPrompt) auth(profile *config.Profile) (description, hint string, e
 
 	switch options[choice] {
 	case browser:
-		profile.AuthType = config.AuthBrowser
+		profile.AuthType = config.AuthOAuth
 		return browser, "", nil
 	case yc:
 		profile.TokenCommand = []string{"yc", "iam", "create-token"}
 		return "Token command: yc iam create-token", "", nil
 	case manual:
-		profile.AuthType = config.AuthManual
+		profile.AuthType = config.AuthStaticToken
 		return manual, "Pass --auth-token or set " + tokenVars + " before making an API request.\n", nil
 	case accountKey:
 		account := &config.ServiceAccount{}
@@ -254,7 +254,7 @@ func (a *app) runSetup(ctx context.Context, hasTimeout bool) error {
 			ctx,
 			saved,
 			fmt.Sprintf("Created and activated profile %s.\n%s", name, hint),
-		); err != nil || profile.AuthType != config.AuthBrowser {
+		); err != nil || profile.AuthType != config.AuthOAuth {
 			return err
 		}
 
@@ -276,7 +276,7 @@ func (p setupPrompt) confirmProfile(name string, profile config.Profile, authent
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "\nProfile name: %s\nInstallation type: %s\nUI endpoint: %s\nAPI endpoint: %s\n",
 		name, profile.Installation, profile.Endpoint, profile.RPCBaseURL())
-	if profile.AuthType == config.AuthBrowser {
+	if profile.AuthType == config.AuthOAuth {
 		fmt.Fprintf(&summary, "OAuth endpoint: %s\n", profile.OAuthEndpoint)
 	}
 	if profile.RequiresOrganization() {

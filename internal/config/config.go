@@ -24,8 +24,8 @@ const (
 )
 
 const (
-	AuthBrowser        = "browser"
-	AuthManual         = "manual"
+	AuthOAuth          = "oauth"
+	AuthStaticToken    = "static-token"
 	AuthServiceAccount = "service-account"
 	AuthTokenCommand   = "token-command"
 )
@@ -188,24 +188,24 @@ func NormalizeProfile(p Profile) (Profile, error) {
 		case p.ServiceAccount != nil:
 			p.AuthType = AuthServiceAccount
 		case p.Installation == "cloud":
-			p.AuthType = AuthBrowser
+			p.AuthType = AuthOAuth
 		default:
-			p.AuthType = AuthManual
+			p.AuthType = AuthStaticToken
 		}
 	}
 
 	switch p.AuthType {
-	case AuthBrowser:
+	case AuthOAuth:
 		if p.Installation != "cloud" {
-			return Profile{}, failure("PROFILE_INVALID", "Browser sign-in requires a Cloud profile.")
+			return Profile{}, failure("PROFILE_INVALID", "--auth-type=oauth requires a Cloud profile.")
 		}
-	case AuthTokenCommand, AuthManual, AuthServiceAccount:
+	case AuthTokenCommand, AuthStaticToken, AuthServiceAccount:
 	default:
-		return Profile{}, failure("PROFILE_INVALID", "Use browser, manual, token-command, or service-account for --auth-type.")
+		return Profile{}, failure("PROFILE_INVALID", "Use oauth, static-token, token-command, or service-account for --auth-type.")
 	}
 
-	if p.SubjectID != "" && (p.AuthType != AuthBrowser || !ValidSubjectID(p.SubjectID)) {
-		return Profile{}, failure("PROFILE_INVALID", "Only Cloud browser profiles can have a subjectId. Check the ID or remove it.")
+	if p.SubjectID != "" && (p.AuthType != AuthOAuth || !ValidSubjectID(p.SubjectID)) {
+		return Profile{}, failure("PROFILE_INVALID", "Only Cloud OAuth profiles can have a subjectId. Check the ID or remove it.")
 	}
 	if (p.AuthType == AuthTokenCommand) != (p.TokenCommand != nil) {
 		return Profile{}, failure("PROFILE_INVALID", "The token-command type requires --token-cmd. Other types cannot use it.")

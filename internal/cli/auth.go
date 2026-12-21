@@ -21,7 +21,7 @@ func (a *app) cloudClient(profile profileContext) *cloudauth.Client {
 	return cloud
 }
 
-func (a *app) browserProfile() (profileContext, error) {
+func (a *app) oauthProfile() (profileContext, error) {
 	profile, err := a.selectedProfile()
 	if err != nil {
 		return profileContext{}, err
@@ -33,8 +33,8 @@ func (a *app) browserProfile() (profileContext, error) {
 			Message:  fmt.Sprintf("Select a Cloud profile with --profile. The selected profile uses %s.", profile.Installation),
 		}
 	}
-	if profile.AuthType != config.AuthBrowser {
-		return profileContext{}, usageError("Select a Cloud profile configured with --auth-type=browser.")
+	if profile.AuthType != config.AuthOAuth {
+		return profileContext{}, usageError("Select a Cloud profile configured with --auth-type=oauth.")
 	}
 	return profile, nil
 }
@@ -66,7 +66,7 @@ func (a *app) loginCommand() *cobra.Command {
 				return usageError("Run 'datalens auth login' in an interactive terminal with text output.")
 			}
 
-			profile, err := a.browserProfile()
+			profile, err := a.oauthProfile()
 			if err != nil {
 				return err
 			}
@@ -83,7 +83,7 @@ func (a *app) logoutCommand() *cobra.Command {
 		Short: "Remove the local Cloud session",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			profile, err := a.browserProfile()
+			profile, err := a.oauthProfile()
 			if err != nil {
 				return err
 			}
@@ -103,12 +103,12 @@ func (a *app) logoutCommand() *cobra.Command {
 func (a *app) createTokenCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "create-token",
-		Short:   "Print an IAM token from the selected Cloud browser session",
+		Short:   "Print an IAM token from the selected Cloud OAuth session",
 		Args:    exactArgs(0),
-		Long:    "Print the cached IAM token or refresh it when needed. Uses only the Cloud browser session. With --format=json, prints accessToken and expiresAt. Keep the output private.",
+		Long:    "Print the cached IAM token or refresh it when needed. Uses only the Cloud OAuth session. With --format=json, prints accessToken and expiresAt. Keep the output private.",
 		Example: "  datalens auth create-token --profile=work --format=json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			profile, err := a.browserProfile()
+			profile, err := a.oauthProfile()
 			if err != nil {
 				return err
 			}

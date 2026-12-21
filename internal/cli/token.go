@@ -20,17 +20,17 @@ const maxTokenSize = 64 << 10
 
 func (a *app) resolveToken(cmd *cobra.Command, profile profileContext) (string, error) {
 	if cmd.Flags().Changed("auth-token") {
-		if profile.AuthType != config.AuthManual {
-			return "", usageError("--auth-token requires a profile with --auth-type=manual.")
+		if profile.AuthType != config.AuthStaticToken {
+			return "", usageError("--auth-token requires a profile with --auth-type=static-token.")
 		}
 		return validateToken(a.authToken)
 	}
 
 	switch profile.AuthType {
-	case config.AuthManual:
-		return manualToken(profile.Installation, a.options.LookupEnv)
+	case config.AuthStaticToken:
+		return staticToken(profile.Installation, a.options.LookupEnv)
 
-	case config.AuthBrowser:
+	case config.AuthOAuth:
 		token, err := a.sessionToken(cmd, profile)
 		return token.Value, err
 
@@ -61,7 +61,7 @@ func (a *app) resolveToken(cmd *cobra.Command, profile profileContext) (string, 
 	}
 }
 
-func manualToken(installation string, lookupEnv func(string) string) (string, error) {
+func staticToken(installation string, lookupEnv func(string) string) (string, error) {
 	tokenSources := "DATALENS_TOKEN or DATALENS_TOKEN_PATH"
 	if installation == "yateam" {
 		if token := lookupEnv("DATALENS_OAUTH_TOKEN"); token != "" {

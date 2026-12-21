@@ -275,7 +275,7 @@ func (a *app) root() *cobra.Command {
 	}
 	flags := root.PersistentFlags()
 	flags.StringVar(&a.profile, "profile", "", "Select a profile for RPC, schemas, tenant settings, or profiles list")
-	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request (manual profiles only)")
+	flags.StringVar(&a.authToken, "auth-token", "", "Use this token for the current API request (static-token profiles only)")
 	flags.StringVar(&a.format, "format", "text", "Output format: text or json")
 	flags.DurationVar(&a.timeout, "timeout", 30*time.Second, "Command timeout (interactive prompts wait unless explicitly set)")
 	flags.BoolVar(&a.nonInteractive, "non-interactive", false, "Disable interactive prompts")

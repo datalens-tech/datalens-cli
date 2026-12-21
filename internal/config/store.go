@@ -284,7 +284,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 		expected = &profile
 	}
 	// Take the session lock first so waiting for it never blocks other profiles.
-	if expected.AuthType == AuthBrowser {
+	if expected.AuthType == AuthOAuth {
 		unlock, err := s.lockSession(ctx, name)
 		if err != nil {
 			return false, err
@@ -300,7 +300,7 @@ func (s Store) Delete(ctx context.Context, name string, expected *SavedProfile) 
 			return failure("PROFILE_CHANGED", "The profile changed while awaiting confirmation. Review its settings and retry the deletion.")
 		}
 
-		if doc.Profiles[name].AuthType == AuthBrowser {
+		if doc.Profiles[name].AuthType == AuthOAuth {
 			if err := s.removeSession(name, doc.CredentialStorage); err != nil {
 				return err
 			}

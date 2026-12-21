@@ -38,7 +38,7 @@ func TestSetupCreatesActiveProfile(t *testing.T) {
 			apiEndpoint: "https://api.datalens.tech", org: "org-id", authentication: "yc iam create-token", command: []string{"yc", "iam", "create-token"},
 		},
 		{
-			name: "Cloud manual", answers: "1\n4\n\nwork\nyes\n", profile: "work", installation: "cloud",
+			name: "Cloud static-token", answers: "1\n4\n\nwork\nyes\n", profile: "work", installation: "cloud",
 			apiEndpoint: "https://api.datalens.tech", authentication: "Provide a token manually (--auth-token, DATALENS_TOKEN or DATALENS_TOKEN_PATH)",
 		},
 		{
@@ -46,7 +46,7 @@ func TestSetupCreatesActiveProfile(t *testing.T) {
 			apiEndpoint: "https://api.datalens.tech", org: "org-id", authentication: "missing-helper token", command: []string{"missing-helper", "token"},
 		},
 		{
-			name: "Team manual", answers: "2\n\ninternal\nyes\n", profile: "internal", installation: "yateam",
+			name: "Team static-token", answers: "2\n\ninternal\nyes\n", profile: "internal", installation: "yateam",
 			apiEndpoint: "https://api.datalens.yandex.net", authentication: "Provide a token manually (--auth-token, DATALENS_OAUTH_TOKEN, DATALENS_TOKEN or DATALENS_TOKEN_PATH)",
 		},
 		{

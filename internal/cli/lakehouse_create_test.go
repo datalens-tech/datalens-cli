@@ -735,7 +735,7 @@ func mockJobOptions(t *testing.T, endpoint string, tokenCommand []string, transp
 		t.Setenv("TMPDIR", tmp)
 	}
 	base := filepath.Join(tmp, "config")
-	profile := map[string]any{"installationType": "cloud", "organizationId": "org", "authType": "manual"}
+	profile := map[string]any{"installationType": "cloud", "organizationId": "org", "authType": "static-token"}
 	if endpoint != "" {
 		profile["apiEndpoint"] = endpoint
 	}

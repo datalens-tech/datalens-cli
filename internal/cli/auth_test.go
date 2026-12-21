@@ -118,8 +118,8 @@ func TestCloudSessionCommands(t *testing.T) {
 		strings.Contains(res.stderr, "take precedence") {
 		t.Fatal(res)
 	}
-	if doc, err := store.Load(); err != nil || doc.Profiles["work"].AuthType != config.AuthBrowser {
-		t.Fatal("profile lost browser authentication")
+	if doc, err := store.Load(); err != nil || doc.Profiles["work"].AuthType != config.AuthOAuth {
+		t.Fatal("profile lost OAuth authentication")
 	}
 	if data, err := os.ReadFile(filepath.Join(store.Dir, "config.json")); err != nil ||
 		strings.Contains(string(data), "secret-") || strings.Contains(string(data), "privateKey") {
@@ -203,7 +203,7 @@ func TestLakehouseLogsBrowserSignInWithoutCommandTimeout(t *testing.T) {
 			return schemaResponse(`{"sub":"work-account"}`), nil
 		case jobLogsPath:
 			if r.Header.Get("Authorization") != "Bearer access" {
-				t.Fatal("expected the new browser session")
+				t.Fatal("expected the new OAuth session")
 			}
 			return jobHTTPResponse(200, logBatch("1", true, logRecord("OUT", "ok"))), nil
 		default:
@@ -222,7 +222,7 @@ func TestLoginRequiresExplicitInteractiveCloudProfile(t *testing.T) {
 	opts, store := setupOptions(t, "")
 	for name, profile := range map[string]config.Profile{
 		"team":   {Installation: "yateam"},
-		"custom": {Installation: "cloud", AuthType: config.AuthManual},
+		"custom": {Installation: "cloud", AuthType: config.AuthStaticToken},
 		"helper": {Installation: "cloud", TokenCommand: []string{"yc", "iam", "create-token"}},
 		"work":   {Installation: "cloud"},
 	} {
@@ -262,7 +262,7 @@ func TestSetupBrowserLoginDenied(t *testing.T) {
 		t.Fatal(result)
 	}
 	if doc, err := store.Load(); err != nil || doc.ActiveName() != "work" ||
-		doc.Profiles["work"].AuthType != config.AuthBrowser || len(doc.Profiles["work"].TokenCommand) != 0 {
+		doc.Profiles["work"].AuthType != config.AuthOAuth || len(doc.Profiles["work"].TokenCommand) != 0 {
 		t.Fatal("expected saved profile without helper")
 	}
 	if res := execute(t.Context(), opts, "schema", "show", "getWorkbook"); res.code != 0 {
@@ -276,9 +276,9 @@ func TestCloudAuthTypes(t *testing.T) {
 		name, want string
 		flags      []string
 	}{
-		{"default", "browser", nil},
-		{"env", "manual", []string{"--auth-type=manual"}},
-		{"browser", "browser", []string{"--auth-type=browser"}},
+		{"default", "oauth", nil},
+		{"env", "static-token", []string{"--auth-type=static-token"}},
+		{"oauth", "oauth", []string{"--auth-type=oauth"}},
 		{"helper", "token-command", []string{"--token-cmd=yc iam create-token"}},
 	} {
 		args := append([]string{"profiles", "create", tc.name, "--installation-type=cloud"}, tc.flags...)
@@ -292,12 +292,12 @@ func TestCloudAuthTypes(t *testing.T) {
 	}
 
 	for _, flags := range [][]string{
-		{"--auth-type=browser", "--installation-type=yateam"},
+		{"--auth-type=oauth", "--installation-type=yateam"},
 		{"--oauth-endpoint=http://example.org"},
 		{"--installation-type=yateam", "--oauth-endpoint=https://example.org"},
 		{"--auth-type=service-account"},
-		{"--auth-type=browser", "--token-cmd=helper"},
-		{"--auth-type=manual", "--token-cmd=helper"},
+		{"--auth-type=oauth", "--token-cmd=helper"},
+		{"--auth-type=static-token", "--token-cmd=helper"},
 		{"--auth-type=token-command"},
 		{"--auth-type=unknown"},
 	} {
@@ -375,7 +375,7 @@ func testBrowserSignInAndCreateToken(t *testing.T, refreshError string) {
 	}
 	run := func(args ...string) execution { return execute(ctx, opts, args...) }
 
-	if r := run("profiles", "create", "work", "--auth-type=browser"); r.code != 0 {
+	if r := run("profiles", "create", "work", "--auth-type=oauth"); r.code != 0 {
 		t.Fatal(r)
 	}
 	if r := run("rpc", "getWorkbook"); r.code != 2 || !strings.Contains(r.stderr, "workbookId") {

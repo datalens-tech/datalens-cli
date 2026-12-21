@@ -46,7 +46,7 @@ func TestResolveToken(t *testing.T) {
 	env := map[string]string{"DATALENS_TOKEN": "from-env", "DATALENS_TOKEN_PATH": path}
 	lookup := func(name string) string { return env[name] }
 	resolve := func(flag *string) (string, error) {
-		return resolveTestToken(t.Context(), config.Profile{Installation: "yateam", AuthType: config.AuthManual}, lookup, flag)
+		return resolveTestToken(t.Context(), config.Profile{Installation: "yateam", AuthType: config.AuthStaticToken}, lookup, flag)
 	}
 	explicit := "from-flag"
 	check := func(flag *string, want string) {
@@ -85,7 +85,7 @@ func TestResolveToken(t *testing.T) {
 	}
 	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
 	for _, installation := range []string{"cloud", "on-premises", "stackland"} {
-		_, err := resolveTestToken(t.Context(), config.Profile{Installation: installation, AuthType: config.AuthManual}, lookup, nil)
+		_, err := resolveTestToken(t.Context(), config.Profile{Installation: installation, AuthType: config.AuthStaticToken}, lookup, nil)
 		requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
 		if strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
 			t.Errorf("unexpected YaTeam token hint for %s", installation)

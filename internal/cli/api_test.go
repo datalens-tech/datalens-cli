@@ -153,7 +153,7 @@ func TestRPCRunsOnlySelectedTokenCommand(t *testing.T) {
 		}
 	}
 	run("profiles", "create", "work", "--installation-type=cloud", `--token-cmd="`+executable+`" -test.run=^TestProfileTokenHelper$`)
-	run("profiles", "create", "env", "--installation-type=cloud", "--auth-type=manual")
+	run("profiles", "create", "env", "--installation-type=cloud", "--auth-type=static-token")
 	run("profiles", "activate", "work")
 	run("profiles", "list")
 	run("rpc", "getWorkbook", "--help")
@@ -193,7 +193,7 @@ func TestRPCRunsOnlySelectedTokenCommand(t *testing.T) {
 
 func createCloudProfile(t *testing.T, options cli.Options) {
 	t.Helper()
-	if result := execute(t.Context(), options, "profiles", "create", "cloud", "--installation-type=cloud", "--auth-type=manual"); result.code != 0 {
+	if result := execute(t.Context(), options, "profiles", "create", "cloud", "--installation-type=cloud", "--auth-type=static-token"); result.code != 0 {
 		t.Fatalf("create Cloud profile: %#v", result)
 	}
 }
@@ -276,7 +276,7 @@ func TestRPCWithLegacyProfileVersion(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	profile := `{"version":2,"profiles":{"team":{"installationType":"yateam","authType":"manual","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
+	profile := `{"version":2,"profiles":{"team":{"installationType":"yateam","authType":"static-token","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(profile), 0600); err != nil {
 		t.Fatal(err)
 	}

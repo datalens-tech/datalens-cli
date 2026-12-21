@@ -30,5 +30,6 @@ func (a *app) lakehouseSession(cmd *cobra.Command) (lakehouse.Session, error) {
 		ProfileName: profile.name,
 		Client:      api.LakehouseClient{Client: client},
 		Output:      &a.writer,
+		LogColor:    a.options.LookupEnv("NO_COLOR") == "" && a.options.LookupEnv("TERM") != "dumb",
 	}, nil
 }

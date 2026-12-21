@@ -10,6 +10,7 @@ type Session struct {
 	ProfileName string
 	Client      api.LakehouseClient
 	Output      *output.Writer
+	LogColor    bool
 }
 
 func NewCommand(commands ...*cobra.Command) *cobra.Command {

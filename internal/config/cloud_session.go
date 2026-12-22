@@ -70,7 +70,7 @@ func (s Store) sessionCredentials(doc Document, name string, expected Profile) (
 
 func (s Store) SaveSession(ctx context.Context, name string, expected Profile, binding ProfileState, data []byte) error {
 	if binding.ProfileID == uuid.Nil() || !ValidSubjectID(binding.SubjectID) ||
-		(expected.ProfileID != uuid.Nil() && expected.ProfileState != binding) {
+		(expected.ProfileID != uuid.Nil() && (expected.ProfileID != binding.ProfileID || expected.SubjectID != binding.SubjectID)) {
 		return failure("PROFILE_CHANGED", "The profile binding changed. Review its settings and retry.")
 	}
 	unlock, err := s.lockSession(ctx, binding.ProfileID)
@@ -79,20 +79,29 @@ func (s Store) SaveSession(ctx context.Context, name string, expected Profile, b
 	}
 	defer unlock()
 
-	var created *credentials
+	account := sessionAccount(binding.ProfileID)
+	var written *credentials
+	var previous []byte
 	save := func(doc Document) error {
 		creds, err := s.sessionCredentials(doc, name, expected)
 		if err != nil {
 			return err
 		}
-		if err := creds.set(ctx, sessionAccount(binding.ProfileID), data); err != nil {
+		// A mode change replaces an existing session before state.json is committed.
+		if expected.ProfileID != uuid.Nil() && expected.ProfileState != binding {
+			previous, err = creds.read(account)
+			if err != nil {
+				return err
+			}
+		}
+		if err := creds.set(ctx, account, data); err != nil {
 			return storageError(err)
 		}
-		created = &creds
+		written = &creds
 		return nil
 	}
 
-	if expected.ProfileID != uuid.Nil() {
+	if expected.ProfileState == binding {
 		doc, err := s.Load()
 		if err != nil {
 			return err
@@ -110,8 +119,13 @@ func (s Store) SaveSession(ctx context.Context, name string, expected Profile, b
 		doc.Bindings[name] = binding
 		return nil
 	})
-	if err != nil && created != nil {
-		return errors.Join(err, created.remove(sessionAccount(binding.ProfileID)))
+	if err != nil && written != nil {
+		if previous == nil {
+			return errors.Join(err, written.remove(account))
+		}
+		if restoreErr := written.set(context.WithoutCancel(ctx), account, previous); restoreErr != nil {
+			return errors.Join(err, storageError(restoreErr))
+		}
 	}
 	return err
 }

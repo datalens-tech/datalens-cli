@@ -177,7 +177,7 @@ func TestFailedStateWriteRemovesOnlyNewCredentials(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(store.Dir, "state.json")
 
-	// Leave no room for an additional UUID in state.json.
+	// Leave no room for an additional field in state.json.
 	fill := func() {
 		t.Helper()
 		data, err := os.ReadFile(path)
@@ -226,6 +226,12 @@ func TestFailedStateWriteRemovesOnlyNewCredentials(t *testing.T) {
 	err = store.SaveSession(ctx, "other", doc.Profiles["other"].Profile, testBinding("bob"), []byte("new"))
 	requireCode(t, err, "CONFIG_INVALID")
 	checkFiles(2)
+
+	work := doc.Profiles["work"].Profile
+	updated := work.ProfileState
+	updated.DPoPDisabled = true
+	err = store.SaveSession(ctx, "work", work, updated, []byte("replacement"))
+	requireCode(t, err, "CONFIG_INVALID")
 	if data, err := store.ReadSession("work"); err != nil || string(data) != "original" {
 		t.Fatalf("lost existing session: %v", err)
 	}

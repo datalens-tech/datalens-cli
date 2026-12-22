@@ -18,8 +18,9 @@ type State struct {
 }
 
 type ProfileState struct {
-	ProfileID uuid.UUID `json:"id"`
-	SubjectID string    `json:"subjectId"`
+	ProfileID    uuid.UUID `json:"id"`
+	SubjectID    string    `json:"subjectId"`
+	DPoPDisabled bool      `json:"dpopDisabled,omitempty"`
 }
 
 func loadState(dir string) (State, error) {

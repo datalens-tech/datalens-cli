@@ -46,7 +46,7 @@ type session struct {
 	Issuer    string    `json:"issuer"`
 	ClientID  string    `json:"clientId"`
 	SubjectID string    `json:"subjectId"`
-	KeyID     string    `json:"dpopJkt"`
+	KeyID     string    `json:"dpopJkt,omitempty"`
 	Refresh   string    `json:"refreshToken"`
 	Access    string    `json:"accessToken"`
 	Expires   time.Time `json:"expiresAt"`
@@ -64,29 +64,31 @@ func (c Client) loginRequired() error {
 	}
 }
 
-func (c *Client) Login(ctx context.Context, out io.Writer) error {
+func (c Client) loginKey(ctx context.Context) (*rsa.PrivateKey, error) {
+	if c.profile.DPoPDisabled {
+		return nil, nil
+	}
 	data, err := c.store.EnsureDPoPKey(ctx, false, generateDPoPKey)
 	if errors.Is(err, config.ErrFileStorageConsent) && c.ConfirmFileStorage != nil {
 		// Wait outside the config lock, then recheck the storage and shared key.
 		if err := c.ConfirmFileStorage(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		data, err = c.store.EnsureDPoPKey(ctx, true, generateDPoPKey)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	key, err := parseDPoPKey(data)
 	if err != nil {
-		return failure("Cannot read the shared Cloud DPoP key. Check your credential storage.")
+		return nil, failure("Cannot read the shared Cloud DPoP key. Check your credential storage.")
 	}
-	if err := context.Cause(ctx); err != nil {
-		return err
-	}
+	return key, nil
+}
 
-	form, err := c.authorizeInBrowser(ctx, &key.PublicKey, out)
-	if err != nil {
-		return err
+func (c Client) signIn(ctx context.Context, out io.Writer, key *rsa.PrivateKey, subjectID string) (session, error) {
+	if err := context.Cause(ctx); err != nil {
+		return session{}, err
 	}
 
 	newSession := session{
@@ -94,18 +96,46 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 		API:       c.profile.RPCBaseURL(),
 		Issuer:    c.profile.OAuthEndpoint,
 		ClientID:  clientID,
-		KeyID:     thumbprint(&key.PublicKey),
+	}
+	if key != nil {
+		newSession.KeyID = thumbprint(&key.PublicKey)
+	}
+	form, err := c.authorizeInBrowser(ctx, newSession.KeyID, subjectID, out)
+	if err != nil {
+		return session{}, err
 	}
 	if err := c.exchange(ctx, key, form, &newSession); err != nil {
-		return err
+		return session{}, err
 	}
 
 	newSession.SubjectID, err = c.userInfo(ctx, newSession.Access)
 	if err != nil {
+		return session{}, err
+	}
+	if subjectID != "" && newSession.SubjectID != subjectID {
+		if c.profile.SubjectID == "" {
+			return session{}, failure("The account changed during sign-in. Use the same account for both attempts.")
+		}
+		return session{}, failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
+	}
+	return newSession, nil
+}
+
+func (c *Client) Login(ctx context.Context, out io.Writer) error {
+	key, err := c.loginKey(ctx)
+	if err != nil {
 		return err
 	}
-	if c.profile.SubjectID != "" && newSession.SubjectID != c.profile.SubjectID {
-		return failure("The signed-in account does not match this profile. Retry sign-in with the account shown in 'datalens profiles list'.")
+	newSession, err := c.signIn(ctx, out, key, c.profile.SubjectID)
+	if err != nil {
+		return err
+	}
+	if key != nil && newSession.Refresh == "" {
+		fmt.Fprintln(out, "No refresh token received. Retrying browser sign-in without DPoP...")
+		newSession, err = c.signIn(ctx, out, nil, newSession.SubjectID)
+		if err != nil {
+			return err
+		}
 	}
 
 	if newSession.ProfileID == uuid.Nil() {
@@ -127,7 +157,7 @@ func (c *Client) Login(ctx context.Context, out io.Writer) error {
 }
 
 func (s session) binding() config.ProfileState {
-	return config.ProfileState{ProfileID: s.ProfileID, SubjectID: s.SubjectID}
+	return config.ProfileState{ProfileID: s.ProfileID, SubjectID: s.SubjectID, DPoPDisabled: s.KeyID == ""}
 }
 
 func (c Client) saveSession(ctx context.Context, current session) error {
@@ -170,7 +200,7 @@ func (c Client) currentSession(ctx context.Context) (session, error) {
 	var saved session
 	if json.Unmarshal(data, &saved) != nil ||
 		saved.binding() != profile.ProfileState || saved.API != profile.RPCBaseURL() ||
-		saved.Issuer != profile.OAuthEndpoint || saved.ClientID != clientID || saved.KeyID == "" ||
+		saved.Issuer != profile.OAuthEndpoint || saved.ClientID != clientID ||
 		!validToken(saved.Access) || (saved.Refresh != "" && !validToken(saved.Refresh)) {
 		return session{}, c.loginRequired()
 	}
@@ -204,13 +234,16 @@ func (c Client) Token(ctx context.Context) (AccessToken, error) {
 		return AccessToken{}, c.loginRequired()
 	}
 
-	data, err := c.store.ReadDPoPKey()
-	if err != nil {
-		return AccessToken{}, err
-	}
-	key, err := parseDPoPKey(data)
-	if err != nil || thumbprint(&key.PublicKey) != current.KeyID {
-		return AccessToken{}, c.loginRequired()
+	var key *rsa.PrivateKey
+	if !c.profile.DPoPDisabled {
+		data, err := c.store.ReadDPoPKey()
+		if err != nil {
+			return AccessToken{}, err
+		}
+		key, err = parseDPoPKey(data)
+		if err != nil || thumbprint(&key.PublicKey) != current.KeyID {
+			return AccessToken{}, c.loginRequired()
+		}
 	}
 
 	form := url.Values{
@@ -246,17 +279,19 @@ func validToken(s string) bool {
 func (c Client) exchange(ctx context.Context, key *rsa.PrivateKey, form url.Values, targetSession *session) error {
 	tokenURL := c.profile.OAuthEndpoint + "/oauth/token"
 	now := c.now()
-	jwt, err := proof(key, tokenURL, now)
-	if err != nil {
-		return failure("Cannot sign the Cloud token request.")
-	}
 
 	form.Set("client_id", clientID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return failure("Cannot create the Cloud token request.")
 	}
-	req.Header.Set("DPoP", jwt)
+	if key != nil {
+		jwt, err := proof(key, tokenURL, now)
+		if err != nil {
+			return failure("Cannot sign the Cloud token request.")
+		}
+		req.Header.Set("DPoP", jwt)
+	}
 
 	status, data, err := c.doIAM(req)
 	if err != nil {

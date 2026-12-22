@@ -237,16 +237,137 @@ func TestLoginAndRefresh(t *testing.T) {
 	}
 }
 
-func TestLoginWithoutRefreshToken(t *testing.T) {
+func TestLoginRetriesWithoutDPoPAndRemembersMode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	client := testClient(t)
-	now := time.Now()
-	client.now = func() time.Time { return now }
+	authorizations := make(chan url.Values, 1)
+	open := client.OpenBrowser
+	client.OpenBrowser = func(ctx context.Context, address string) error {
+		u, err := url.Parse(address)
+		if err != nil {
+			return err
+		}
+		authorizations <- u.Query()
+		return open(ctx, address)
+	}
+
+	var first url.Values
+	signIns := 0
 	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/oauth/userinfo" {
 			return response(200, `{"sub":"account-1"}`), nil
 		}
-		if r.FormValue("grant_type") != "authorization_code" {
-			t.Fatal("unexpected refresh request")
+		if r.FormValue("grant_type") == "refresh_token" {
+			if r.Header.Values("DPoP") != nil || r.FormValue("refresh_token") != "refresh" {
+				t.Fatal("expected an unsigned refresh with the retry token")
+			}
+			return response(200, `{"access_token":"renewed","expires_in":3600}`), nil
+		}
+
+		signIns++
+		var params url.Values
+		select {
+		case params = <-authorizations:
+		default:
+			t.Fatal("token exchange without a new browser authorization")
+		}
+		if signIns == 1 {
+			first = params
+			if first.Get("dpop_jkt") == "" || r.Header.Get("DPoP") == "" {
+				t.Fatal("expected DPoP on the first attempt")
+			}
+			return response(200, `{"access_token":"initial","expires_in":3600}`), nil
+		}
+		if params.Has("dpop_jkt") || r.Header.Values("DPoP") != nil ||
+			params.Get("yc_sub_hint") != "account-1" || params.Has("prompt") ||
+			params.Get("state") == first.Get("state") || params.Get("code_challenge") == first.Get("code_challenge") {
+			t.Fatal("expected fresh authorization for the same account without DPoP")
+		}
+		return response(200, `{"access_token":"retry","refresh_token":"refresh","expires_in":3600}`), nil
+	})
+
+	var out bytes.Buffer
+	if err := client.Login(ctx, &out); err != nil {
+		t.Fatal(err)
+	}
+	if signIns != 2 || strings.Contains(out.String(), "Warning:") {
+		t.Fatalf("expected one successful retry, got %d sign-ins and %q", signIns, out.String())
+	}
+	doc, err := client.store.Load()
+	if err != nil || !doc.Bindings[client.name].DPoPDisabled {
+		t.Fatalf("missing DPoP preference in state: %v", err)
+	}
+	reloaded := New(client.store, client.name, doc.Profiles[client.name].Profile, client.transport)
+	reloaded.OpenBrowser = client.OpenBrowser
+	saved, err := reloaded.currentSession(ctx)
+	if err != nil || saved.KeyID != "" || saved.Access != "retry" {
+		t.Fatalf("expected the unsigned session: %v", err)
+	}
+	reloaded.now = func() time.Time { return saved.Expires }
+	if token, err := reloaded.Token(ctx); err != nil || token.Value != "renewed" {
+		t.Fatalf("could not refresh the unsigned session: %v", err)
+	}
+	if err := client.store.DeleteSession(ctx, client.name); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.Login(ctx, io.Discard); err != nil || signIns != 3 {
+		t.Fatalf("expected one unsigned sign-in after logout, got %d total: %v", signIns, err)
+	}
+}
+
+func TestExistingProfileSwitchesModeOnlyAfterVerifiedRetry(t *testing.T) {
+	client := testClient(t)
+	ctx := t.Context()
+	retrySubject := "other"
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			if r.Header.Get("Authorization") == "Bearer retry" {
+				return response(200, `{"sub":"`+retrySubject+`"}`), nil
+			}
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		if client.profile.SubjectID == "" {
+			return response(200, `{"access_token":"original","refresh_token":"refresh","expires_in":3600}`), nil
+		}
+		if r.Header.Get("DPoP") != "" {
+			return response(200, `{"access_token":"initial","expires_in":3600}`), nil
+		}
+		return response(200, `{"access_token":"retry","refresh_token":"new","expires_in":3600}`), nil
+	})
+	if err := client.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	original := client.profile.ProfileState
+	if err := client.Login(ctx, io.Discard); err == nil {
+		t.Fatal("accepted a different account on retry")
+	}
+	if saved, err := client.currentSession(ctx); err != nil || saved.binding() != original || saved.Access != "original" {
+		t.Fatalf("failed retry changed the original session: %v", err)
+	}
+	retrySubject = "account-1"
+	if err := client.Login(ctx, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := original
+	want.DPoPDisabled = true
+	if saved, err := client.currentSession(ctx); err != nil || saved.binding() != want || saved.Access != "retry" {
+		t.Fatalf("expected a mode change on the existing profile: %v", err)
+	}
+}
+
+func TestLoginWithoutRefreshToken(t *testing.T) {
+	client := testClient(t)
+	now := time.Now()
+	client.now = func() time.Time { return now }
+	attempts := 0
+	client.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/userinfo" {
+			return response(200, `{"sub":"account-1"}`), nil
+		}
+		attempts++
+		if r.FormValue("grant_type") != "authorization_code" || attempts > 2 {
+			t.Fatal("unexpected token request")
 		}
 		return response(200, `{"access_token":"access","expires_in":3600}`), nil
 	})
@@ -255,8 +376,8 @@ func TestLoginWithoutRefreshToken(t *testing.T) {
 	if err := client.Login(t.Context(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out.String(), "did not issue a refresh token") != 1 {
-		t.Fatalf("expected a single warning, got %q", out.String())
+	if attempts != 2 || strings.Count(out.String(), "did not issue a refresh token") != 1 {
+		t.Fatalf("expected a single warning after two attempts, got %q", out.String())
 	}
 
 	expires := now.Add(time.Hour)
@@ -422,7 +543,7 @@ func TestManualSignInTimeout(t *testing.T) {
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	defer cancel()
-	_, err := client.authorizeInBrowser(ctx, &rsa.PublicKey{E: 65537, N: big.NewInt(17)}, &out)
+	_, err := client.authorizeInBrowser(ctx, "key-id", "", &out)
 	if !errors.Is(err, context.DeadlineExceeded) ||
 		!strings.Contains(out.String(), client.profile.OAuthEndpoint+"/oauth/authorize?") ||
 		strings.Contains(out.String(), "secret") {

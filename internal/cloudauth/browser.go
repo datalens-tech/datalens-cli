@@ -2,7 +2,6 @@ package cloudauth
 
 import (
 	"context"
-	"crypto/rsa"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -31,7 +30,7 @@ func openBrowser(ctx context.Context, address string) error {
 	return cmd.Run()
 }
 
-func (c Client) authorizeInBrowser(ctx context.Context, key *rsa.PublicKey, out io.Writer) (url.Values, error) {
+func (c Client) authorizeInBrowser(ctx context.Context, keyID, subjectID string, out io.Writer) (url.Values, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, failure("Cannot listen on 127.0.0.1 for the Cloud sign-in callback.")
@@ -39,7 +38,7 @@ func (c Client) authorizeInBrowser(ctx context.Context, key *rsa.PublicKey, out 
 
 	redirect := "http://" + listener.Addr().String() + callbackPath
 	state, verifier := randomValue(), randomValue()
-	address := c.authorizationURL(key, redirect, state, verifier)
+	address := c.authorizationURL(keyID, subjectID, redirect, state, verifier)
 
 	server, done := startCallbackServer(listener, state)
 	defer server.Close()
@@ -85,7 +84,7 @@ func (c Client) authorizeInBrowser(ctx context.Context, key *rsa.PublicKey, out 
 	}
 }
 
-func (c Client) authorizationURL(key *rsa.PublicKey, redirect, state, verifier string) string {
+func (c Client) authorizationURL(keyID, subjectID, redirect, state, verifier string) string {
 	challenge := sha256.Sum256([]byte(verifier))
 
 	params := url.Values{
@@ -96,12 +95,14 @@ func (c Client) authorizationURL(key *rsa.PublicKey, redirect, state, verifier s
 		"state":                 {state},
 		"code_challenge":        {encode(challenge[:])},
 		"code_challenge_method": {"S256"},
-		"dpop_jkt":              {thumbprint(key)},
 	}
-	if c.profile.SubjectID == "" {
+	if keyID != "" {
+		params.Set("dpop_jkt", keyID)
+	}
+	if subjectID == "" {
 		params.Set("prompt", "select_account")
 	} else {
-		params.Set("yc_sub_hint", c.profile.SubjectID)
+		params.Set("yc_sub_hint", subjectID)
 	}
 	return c.profile.OAuthEndpoint + "/oauth/authorize?" + params.Encode()
 }

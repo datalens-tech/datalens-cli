@@ -21,26 +21,10 @@ import (
 
 type LakehouseClient struct {
 	Profile        config.Profile
-	ExplicitToken  *string
+	Token          string `json:"-"`
 	LookupEnv      func(string) string
-	HelperStderr   io.Writer
 	Transport      http.RoundTripper
 	RequestTimeout time.Duration
-}
-
-// WithResolvedToken returns a client that reuses the selected token for the current command.
-func (client LakehouseClient) WithResolvedToken(ctx context.Context) (LakehouseClient, error) {
-	profile, err := normalizeRPCProfile(client.Profile)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	token, err := ResolveToken(ctx, client.Transport, client.ExplicitToken, profile, client.LookupEnv, client.HelperStderr)
-	if err != nil {
-		return LakehouseClient{}, err
-	}
-	client.Profile = profile
-	client.ExplicitToken = &token
-	return client, nil
 }
 
 type FileDeclaration struct {
@@ -249,10 +233,6 @@ type OperationError struct {
 	Message string `json:"message"`
 }
 
-func (failure OperationError) DisplayMessage(credential string) string {
-	return safeErrorMessage(failure.Message, credential)
-}
-
 func (client LakehouseClient) ParseJobConfig(ctx context.Context, yamlConfig string) (JobFileDeclarations, error) {
 	request := struct {
 		YAMLConfig string `json:"yamlConfig"`
@@ -277,10 +257,7 @@ func (client LakehouseClient) callWithUploads(
 ) (json.RawMessage, error) {
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	rpcRequest, token, err := newRPCRequest(
-		requestCtx, client.Transport, client.Profile, action, payload,
-		client.ExplicitToken, client.LookupEnv, client.HelperStderr,
-	)
+	rpcRequest, err := newRPCRequest(requestCtx, client.Profile, action, payload, client.Token)
 	if err != nil {
 		return nil, err
 	}
@@ -290,9 +267,9 @@ func (client LakehouseClient) callWithUploads(
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusBadRequest {
-		return nil, readJobBadRequest(ctx, response, cancelRequest, token, detailType)
+		return nil, readJobBadRequest(ctx, response, cancelRequest, client.Token, detailType)
 	}
-	return readRPCResponse(ctx, response, cancelRequest, token)
+	return readRPCResponse(ctx, response, cancelRequest, client.Token)
 }
 
 func readJobBadRequest(
@@ -557,8 +534,8 @@ func (client LakehouseClient) decodeJobInstanceState(raw jsontext.Value) (JobIns
 	if !knownJobInstanceStatus(state.Status) {
 		return JobInstanceState{}, invalidLakehouseResponse(getJobInstanceAction)
 	}
-	if (state.Status == "ERROR" || state.Status == "CANCELLED") && client.ExplicitToken != nil {
-		state.StatusDetails = safeErrorMessage(state.StatusDetails, *client.ExplicitToken)
+	if state.Status == "ERROR" || state.Status == "CANCELLED" {
+		state.StatusDetails = safeErrorMessage(state.StatusDetails, client.Token)
 	} else {
 		state.StatusDetails = ""
 	}
@@ -896,11 +873,14 @@ func (client LakehouseClient) requestOperation(
 	if err != nil {
 		return JobOperation{}, err
 	}
-	return decodeJobOperation(raw, action)
+	return client.decodeJobOperation(raw, action)
 }
 
-func decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
+func (client LakehouseClient) decodeJobOperation(raw json.RawMessage, action string) (JobOperation, error) {
 	operation, err := parseJobOperation(raw)
+	if operation.Error != nil {
+		operation.Error.Message = safeErrorMessage(operation.Error.Message, client.Token)
+	}
 	if err != nil {
 		return operation, invalidLakehouseResponse(action)
 	}
@@ -979,7 +959,7 @@ func (client LakehouseClient) call(
 	if detailType := uploadDetailType(request); detailType != "" {
 		return client.callWithUploads(ctx, action, payload, detailType)
 	}
-	return Call(ctx, client.Transport, client.Profile, action, payload, client.ExplicitToken, client.LookupEnv, client.HelperStderr)
+	return Call(ctx, client.Transport, client.Profile, action, payload, client.Token)
 }
 
 func decodeLakehouseResponse(raw json.RawMessage, action string, response any) error {

@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/datalens-tech/datalens-cli/internal/buildinfo"
@@ -46,16 +45,15 @@ func Call(
 	profile config.Profile,
 	action string,
 	args json.RawMessage,
-	explicitToken *string,
-	lookupEnv func(string) string,
-	helperStderr io.Writer,
+	token string,
 ) (json.RawMessage, error) {
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	request, token, err := newRPCRequest(requestCtx, transport, profile, action, args, explicitToken, lookupEnv, helperStderr)
+	request, err := newRPCRequest(requestCtx, profile, action, args, token)
 	if err != nil {
 		return nil, err
 	}
+
 	response, err := sendRPCRequest(transport, request)
 	if err != nil {
 		return nil, err
@@ -66,33 +64,29 @@ func Call(
 
 func newRPCRequest(
 	ctx context.Context,
-	transport http.RoundTripper,
 	profile config.Profile,
 	action string,
 	args json.RawMessage,
-	explicitToken *string,
-	lookupEnv func(string) string,
-	helperStderr io.Writer,
-) (*http.Request, string, error) {
+	token string,
+) (*http.Request, error) {
 	if err := ValidateRPC(action, args); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	profile, err := normalizeRPCProfile(profile)
-	if err != nil {
-		return nil, "", err
-	}
-	target := strings.TrimRight(profile.RPCBaseURL(), "/") + "/rpc/" + action
+
+	target := profile.RPCBaseURL() + "/rpc/" + action
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(args))
 	if err != nil {
-		return nil, "", &output.Error{Code: "PROFILE_INVALID", Message: "Cannot build a request with the configured API endpoint.", ExitCode: 2}
+		return nil, &output.Error{
+			Code:     "PROFILE_INVALID",
+			Message:  "Cannot build a request with the configured API endpoint.",
+			ExitCode: 2,
+		}
 	}
+
 	if profile.RequiresOrganization() {
 		req.Header.Set("x-dl-org-id", profile.OrganizationID)
 	}
-	token, err := ResolveToken(ctx, transport, explicitToken, profile, lookupEnv, helperStderr)
-	if err != nil {
-		return nil, "", err
-	}
+
 	scheme := "Bearer"
 	if profile.Installation == "yateam" {
 		scheme = "OAuth"
@@ -102,18 +96,7 @@ func newRPCRequest(
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-dl-api-version", buildinfo.APIVersion)
 	req.Header.Set("User-Agent", "datalens-cli/"+buildinfo.Version)
-	return req, token, nil
-}
-
-func normalizeRPCProfile(profile config.Profile) (config.Profile, error) {
-	profile, err := config.NormalizeProfile(profile)
-	if err != nil {
-		return config.Profile{}, err
-	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		return config.Profile{}, &output.Error{Code: "ORGANIZATION_REQUIRED", Message: "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.", ExitCode: 2}
-	}
-	return profile, nil
+	return req, nil
 }
 
 func sendRPCRequest(transport http.RoundTripper, request *http.Request) (*http.Response, error) {

@@ -1,4 +1,4 @@
-package api
+package cli
 
 import (
 	"context"
@@ -13,7 +13,85 @@ import (
 	"time"
 
 	"github.com/datalens-tech/datalens-cli/internal/config"
+	"github.com/datalens-tech/datalens-cli/internal/output"
+	"github.com/spf13/cobra"
 )
+
+func resolveTestToken(ctx context.Context, profile config.Profile, lookup func(string) string, explicit *string) (string, error) {
+	a := app{options: Options{LookupEnv: lookup}}
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.Flags().StringVar(&a.authToken, "auth-token", "", "")
+	if explicit != nil {
+		if err := cmd.Flags().Set("auth-token", *explicit); err != nil {
+			return "", err
+		}
+	}
+	return a.resolveToken(cmd, profileContext{Profile: profile})
+}
+
+func requireCode(t *testing.T, err error, code string, exit int) {
+	t.Helper()
+	var failure *output.Error
+	if !errors.As(err, &failure) || failure.Code != code || failure.ExitCode != exit {
+		t.Fatalf("got %v; want %s and exit %d", err, code, exit)
+	}
+}
+
+func TestResolveToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("from-file\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"DATALENS_TOKEN": "from-env", "DATALENS_TOKEN_PATH": path}
+	lookup := func(name string) string { return env[name] }
+	resolve := func(flag *string) (string, error) {
+		return resolveTestToken(t.Context(), config.Profile{Installation: "yateam", AuthType: config.AuthStaticToken}, lookup, flag)
+	}
+	explicit := "from-flag"
+	check := func(flag *string, want string) {
+		t.Helper()
+		got, err := resolve(flag)
+		if err != nil || got != want {
+			t.Fatalf("got %q, %v; want %q", got, err, want)
+		}
+	}
+	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
+	check(&explicit, "from-flag")
+	check(nil, "from-oauth")
+	explicit = ""
+	_, err := resolve(&explicit)
+	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
+	env["DATALENS_OAUTH_TOKEN"] = "invalid token"
+	_, err = resolve(nil)
+	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
+	delete(env, "DATALENS_OAUTH_TOKEN")
+	check(nil, "from-env")
+	delete(env, "DATALENS_TOKEN")
+	check(nil, "from-file")
+	if err := os.WriteFile(path, []byte("first\nsecond\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = resolve(nil)
+	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
+	env["DATALENS_TOKEN_PATH"] = filepath.Dir(path)
+	_, err = resolve(nil)
+	requireCode(t, err, "AUTH_TOKEN_FILE_INVALID", 2)
+	delete(env, "DATALENS_TOKEN_PATH")
+	_, err = resolve(nil)
+	requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
+	if !strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
+		t.Fatal("missing YaTeam token hint")
+	}
+	env["DATALENS_OAUTH_TOKEN"] = "from-oauth"
+	for _, installation := range []string{"cloud", "on-premises", "stackland"} {
+		_, err := resolveTestToken(t.Context(), config.Profile{Installation: installation, AuthType: config.AuthStaticToken}, lookup, nil)
+		requireCode(t, err, "AUTH_TOKEN_REQUIRED", 3)
+		if strings.Contains(err.Error(), "DATALENS_OAUTH_TOKEN") {
+			t.Errorf("unexpected YaTeam token hint for %s", installation)
+		}
+	}
+}
 
 func TestProfileTokenCommand(t *testing.T) {
 	lookup := func(string) string {
@@ -21,19 +99,14 @@ func TestProfileTokenCommand(t *testing.T) {
 		return ""
 	}
 	resolve := func(ctx context.Context, explicit *string, command []string) (string, error) {
-		return ResolveToken(ctx, nil, explicit, config.Profile{Installation: "yateam", TokenCommand: command}, lookup, nil)
+		profile := config.Profile{Installation: "yateam", AuthType: config.AuthTokenCommand, TokenCommand: command}
+		return resolveTestToken(ctx, profile, lookup, explicit)
 	}
 	missing := []string{filepath.Join(t.TempDir(), "private-argument")}
 	explicit := "from-flag"
-	got, err := resolve(t.Context(), &explicit, missing)
-	if got != explicit || err != nil {
-		t.Fatal("explicit token did not take precedence")
-	}
+	_, err := resolve(t.Context(), &explicit, missing)
+	requireCode(t, err, "INVALID_USAGE", 2)
 	legacy := []string{filepath.FromSlash("./tools/helper"), "private-argument"}
-	got, err = resolve(t.Context(), &explicit, legacy)
-	if got != explicit || err != nil {
-		t.Fatal("explicit token did not override a saved relative token command")
-	}
 	_, err = resolve(t.Context(), nil, legacy)
 	requireCode(t, err, "AUTH_TOKEN_COMMAND_FAILED", 3)
 	if !strings.Contains(err.Error(), "absolute path") || strings.Contains(err.Error(), "private-argument") {
@@ -41,7 +114,7 @@ func TestProfileTokenCommand(t *testing.T) {
 	}
 	explicit = ""
 	_, err = resolve(t.Context(), &explicit, missing)
-	requireCode(t, err, "AUTH_TOKEN_INVALID", 3)
+	requireCode(t, err, "INVALID_USAGE", 2)
 
 	for _, tc := range []struct{ name, value, code string }{
 		{"plain", "a$b|c", ""},

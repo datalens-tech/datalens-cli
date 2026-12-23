@@ -102,7 +102,6 @@ func canRetryRequest(err error) bool {
 }
 
 func OperationFailure(
-	client api.LakehouseClient,
 	failure *api.OperationError,
 	code string,
 	message string,
@@ -110,7 +109,7 @@ func OperationFailure(
 	return &output.Error{
 		Code:               code,
 		Message:            message,
-		APIMessage:         failure.DisplayMessage(*client.ExplicitToken),
+		APIMessage:         failure.Message,
 		OperationErrorCode: failure.Code,
 		ExitCode:           1,
 	}

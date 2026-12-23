@@ -266,12 +266,13 @@ func (a *app) refreshRPCSchema(ctx context.Context, stderr io.Writer, p profileC
 
 func (a *app) call(cmd *cobra.Command, profile profileContext, action string, args json.RawMessage, validate bool) error {
 	if schemacache.NeedsUpdate(profile.dir, profile.Profile) {
-		if err := a.withSchemaRefreshTime(cmd, func(ctx context.Context) error {
+		if err := a.withExtraTime(cmd, schemacache.UpdateTimeout+time.Second, func(ctx context.Context) error {
 			return a.refreshRPCSchema(ctx, cmd.ErrOrStderr(), profile)
 		}); err != nil {
 			return err
 		}
 	}
+
 	if validate {
 		catalog, err := profile.catalog()
 		if err != nil {
@@ -281,20 +282,35 @@ func (a *app) call(cmd *cobra.Command, profile profileContext, action string, ar
 			return err
 		}
 	}
-	if profile.RequiresOrganization() && profile.OrganizationID == "" {
-		profile.OrganizationID = a.options.LookupEnv("DATALENS_ORG_ID")
+
+	apiProfile, token, err := a.prepareAPIRequest(cmd, profile)
+	if err != nil {
+		return err
 	}
-	var explicitToken *string
-	if cmd.Flags().Changed("auth-token") {
-		explicitToken = &a.authToken
-	}
-	var helperStderr io.Writer
-	if a.format == "text" {
-		helperStderr = cmd.ErrOrStderr()
-	}
-	result, err := api.Call(cmd.Context(), a.options.Transport, profile.Profile, action, args, explicitToken, a.options.LookupEnv, helperStderr)
+	result, err := api.Call(cmd.Context(), a.options.Transport, apiProfile, action, args, token)
 	if err != nil {
 		return err
 	}
 	return a.writer.APIResult(result)
+}
+
+func (a *app) prepareAPIRequest(cmd *cobra.Command, profile profileContext) (config.Profile, string, error) {
+	apiProfile := profile.Profile
+	if apiProfile.RequiresOrganization() && apiProfile.OrganizationID == "" {
+		org, err := config.NormalizeOrganizationID(a.options.LookupEnv("DATALENS_ORG_ID"))
+		if err != nil {
+			return config.Profile{}, "", err
+		}
+		if org == "" {
+			return config.Profile{}, "", &output.Error{
+				Code:     "ORGANIZATION_REQUIRED",
+				Message:  "Set DATALENS_ORG_ID or specify --organization=ID when creating the profile.",
+				ExitCode: 2,
+			}
+		}
+		apiProfile.OrganizationID = org
+	}
+
+	token, err := a.resolveToken(cmd, profile)
+	return apiProfile, token, err
 }

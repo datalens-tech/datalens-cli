@@ -107,7 +107,7 @@ func (reader *logReader) followOperation(
 	// A known failure needs only the available logs. A successful run can
 	// still have late records, so keep following until the final marker.
 	writer := session.logs
-	runErr := executionResult(session.Client, *operation)
+	runErr := executionResult(*operation)
 	if runErr != nil && executionFailure(runErr) == nil {
 		return reader.reportLogFailure(session.Output, writer, runErr)
 	}
@@ -205,23 +205,23 @@ func waitForExecutionResult(
 	}
 	// followRun joins the poller before the caller reads the final response.
 	*operation = completed
-	return executionResult(session.Client, completed)
+	return executionResult(completed)
 }
 
-func executionResult(client api.LakehouseClient, operation api.JobOperation) error {
+func executionResult(operation api.JobOperation) error {
 	if operation.Error != nil {
-		return executionOperationFailure(client, operation)
+		return executionOperationFailure(operation)
 	}
 	return checkExecutionResult(operation)
 }
 
-func executionOperationFailure(client api.LakehouseClient, operation api.JobOperation) *output.Error {
+func executionOperationFailure(operation api.JobOperation) *output.Error {
 	status := operation.ExecutionStatus()
 	message := "Job execution failed."
 	if status == "CANCELLED" {
 		message = "Job execution was cancelled."
 	}
-	failure := jobs.OperationFailure(client, operation.Error, "JOB_EXECUTE_FAILED", message)
+	failure := jobs.OperationFailure(operation.Error, "JOB_EXECUTE_FAILED", message)
 	return withFailureStatus(failure, status)
 }
 

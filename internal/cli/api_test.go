@@ -41,7 +41,7 @@ func TestRPCUsesOnPremisesServiceAccount(t *testing.T) {
 	enc := base64.RawURLEncoding
 	token := enc.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + enc.EncodeToString([]byte(`{"exp":4102444800}`)) + ".c2ln"
 	var requests []string
-	wantToken := "explicit"
+	wantToken := token
 	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		requests = append(requests, req.URL.String())
 		body := "{}"
@@ -57,7 +57,7 @@ func TestRPCUsesOnPremisesServiceAccount(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	run("rpc", "getWorkbook", `{"workbookId":"wb"}`, "--auth-token=explicit")
+	assertFailure(t, execute(t.Context(), options, "rpc", "getWorkbook", `{"workbookId":"wb"}`, "--auth-token=explicit", "--format=json"), 2, "INVALID_USAGE")
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -65,9 +65,8 @@ func TestRPCUsesOnPremisesServiceAccount(t *testing.T) {
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	wantToken = token
 	run("rpc", "getWorkbook", `{"workbookId":"wb"}`)
-	if len(requests) != 3 || requests[1] != "https://api.example/test/rpc/exchangeServiceAccountToken" {
+	if len(requests) != 2 || requests[0] != "https://api.example/test/rpc/exchangeServiceAccountToken" {
 		t.Fatalf("unexpected request sequence: %v", requests)
 	}
 }
@@ -154,7 +153,7 @@ func TestRPCRunsOnlySelectedTokenCommand(t *testing.T) {
 		}
 	}
 	run("profiles", "create", "work", "--installation-type=cloud", `--token-cmd="`+executable+`" -test.run=^TestProfileTokenHelper$`)
-	run("profiles", "create", "env", "--installation-type=cloud")
+	run("profiles", "create", "env", "--installation-type=cloud", "--auth-type=static-token")
 	run("profiles", "activate", "work")
 	run("profiles", "list")
 	run("rpc", "getWorkbook", "--help")
@@ -163,7 +162,8 @@ func TestRPCRunsOnlySelectedTokenCommand(t *testing.T) {
 	wantToken = "from-env"
 	run("rpc", "getTenantDetails", "--profile=env")
 	wantToken = "from-flag"
-	run("tenant", "settings", "show", "--auth-token=from-flag")
+	run("tenant", "settings", "show", "--auth-token=from-flag", "--profile=env")
+	assertFailure(t, execute(t.Context(), options, "tenant", "settings", "show", "--auth-token=from-flag", "--format=json"), 2, "INVALID_USAGE")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("helper ran before it was needed: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestRPCRunsOnlySelectedTokenCommand(t *testing.T) {
 
 func createCloudProfile(t *testing.T, options cli.Options) {
 	t.Helper()
-	if result := execute(t.Context(), options, "profiles", "create", "cloud", "--installation-type=cloud"); result.code != 0 {
+	if result := execute(t.Context(), options, "profiles", "create", "cloud", "--installation-type=cloud", "--auth-type=static-token"); result.code != 0 {
 		t.Fatalf("create Cloud profile: %#v", result)
 	}
 }
@@ -227,7 +227,7 @@ func TestProfileRequiredBeforeFirstRequest(t *testing.T) {
 
 func TestFirstRequestWithCloudProfile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
-	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir, "DATALENS_TOKEN": "test-token", "DATALENS_ORG_ID": "org"})
+	options := testOptions(map[string]string{"DATALENS_CONFIG_DIR": dir, "DATALENS_TOKEN": "test-token", "DATALENS_ORG_ID": " org "})
 	createCloudProfile(t, options)
 	const payload = `{"tenantId":"demo","settings":{"limit":9007199254740993}}`
 	options.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -276,7 +276,7 @@ func TestRPCWithLegacyProfileVersion(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	profile := `{"version":2,"profiles":{"team":{"installationType":"yateam","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
+	profile := `{"version":3,"profiles":{"team":{"installationType":"yateam","authType":"static-token","endpoint":"` + server.URL + `/team","apiVersion":"4"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(profile), 0600); err != nil {
 		t.Fatal(err)
 	}

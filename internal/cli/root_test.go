@@ -232,7 +232,7 @@ func TestCustomProfileEndpoints(t *testing.T) {
 	result := execute(context.Background(), options, "profiles", "list", "--format=json")
 	want := map[string]any{
 		"name": "corp", "installationType": "on-premises", "endpoint": "https://corp.example.com",
-		"apiEndpoint": "https://rpc.example.com/dl",
+		"apiEndpoint": "https://rpc.example.com/dl", "authType": "static-token",
 	}
 	if got := document(t, result.stdout)["profiles"].([]any)[0]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("custom profile: %#v", got)
@@ -557,7 +557,7 @@ func TestCancellationExitCodes(t *testing.T) {
 }
 
 func TestUnimplementedCommandsAreNotExposed(t *testing.T) {
-	for _, args := range [][]string{{"auth"}, {"update"}, {"workbook"}, {"lakehouse", "jobs", "delete"}} {
+	for _, args := range [][]string{{"auth", "unknown"}, {"update"}, {"workbook"}, {"lakehouse", "jobs", "delete"}} {
 		assertFailure(t, execute(context.Background(), testOptions(nil), append(args, "--format", "json")...), 2, "INVALID_USAGE")
 	}
 }
